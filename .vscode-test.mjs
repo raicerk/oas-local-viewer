@@ -17,6 +17,7 @@ const port = await new Promise((resolve, reject) => {
 
 export default defineConfig({
 	files: 'out/test/**/*.test.js',
+	version: process.env.OAS_TEST_VSCODE_VERSION || 'stable',
 	launchArgs: [`--remote-debugging-port=${port}`],
 	env: { OAS_TEST_DEBUG_PORT: String(port) },
 	mocha: { timeout: 30000 },

@@ -1,5 +1,7 @@
 .vscode/**
 .vscode-test/**
+.github/**
+licenses/**
 out/**
 node_modules/**
 src/**
@@ -10,7 +12,14 @@ esbuild.js
 vsc-extension-quickstart.md
 **/tsconfig.json
 **/eslint.config.mjs
-**/*.map
 **/*.ts
 **/.vscode-test.*
-!node_modules/swagger-ui-dist/**
+!node_modules/swagger-ui-dist/LICENSE
+!node_modules/swagger-ui-dist/NOTICE
+!node_modules/swagger-ui-dist/package.json
+!node_modules/swagger-ui-dist/swagger-ui.css
+!node_modules/swagger-ui-dist/swagger-ui-bundle.js
+!node_modules/swagger-ui-dist/swagger-ui-bundle.js.LICENSE.txt
+!node_modules/swagger-ui-dist/oauth2-redirect.html
+!node_modules/swagger-ui-dist/oauth2-redirect.js
+**/*.map

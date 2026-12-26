@@ -8,6 +8,13 @@ const vm = require('node:vm');
 const extensionPath = path.resolve(__dirname, '..', 'dist', 'extension.js');
 const extensionSource = fs.readFileSync(extensionPath, 'utf8');
 
+test('incluye los avisos legales de los módulos compilados', () => {
+    const notices = fs.readFileSync(path.join(__dirname, '..', 'dist', 'THIRD_PARTY_NOTICES.txt'), 'utf8');
+    assert.match(notices, /@redocly\/openapi-core@/);
+    assert.match(notices, /Copyright 2019 Redocly Inc\./);
+    assert.match(notices, /js-yaml@/);
+});
+
 function createHarness(t) {
     const panels = [];
     const warnings = [];
@@ -97,6 +104,9 @@ function document(name, content) {
     return {
         uri: { scheme: 'file', fsPath: fileName, toString: () => fileName },
         fileName,
+        lineCount: 1,
+        lineAt: () => ({ range: { end: {} } }),
+        offsetAt: () => content.length,
         getText: () => content,
         setText: value => { content = value; }
     };
@@ -107,7 +117,7 @@ function spec(title) {
 }
 
 function startWebview(panel) {
-    const match = panel.webview.html.match(/<script>\s*([\s\S]*?)<\/script>/);
+    const match = panel.webview.html.match(/<script nonce="[^"]+">\s*([\s\S]*?)<\/script>/);
     assert.ok(match);
     const banner = { style: {}, textContent: '' };
     const container = { style: {} };
@@ -142,6 +152,39 @@ test('advierte cuando no hay editor activo', t => {
     h.open();
     assert.equal(h.panels.length, 0);
     assert.match(h.warnings[0], /Abre un archivo YAML/);
+});
+
+test('limita el documento grande sin leerlo y se recupera al reducirlo', async t => {
+    const h = createHarness(t);
+    const doc = document('api.yaml', spec('Recuperado'));
+    const read = doc.getText;
+    doc.offsetAt = () => 5 * 1024 * 1024 + 1;
+    doc.getText = () => { throw new Error('No debe leer un documento demasiado grande'); };
+    h.setEditor(doc);
+    h.open();
+    const [panel] = h.panels;
+    const view = startWebview(panel);
+    await waitFor(() => view.banner.style.display === 'block');
+    assert.match(view.banner.textContent, /límite de 5 MiB/);
+    doc.getText = read;
+    doc.offsetAt = () => read().length;
+    h.change(doc);
+    await waitFor(() => view.specs.length === 1);
+    assert.equal(view.specs[0].info.title, 'Recuperado');
+});
+
+test('protege el script y anuncia errores de forma accesible', t => {
+    const h = createHarness(t);
+    h.setEditor(document('api.yaml', spec('API')));
+    h.open();
+    const html = h.panels[0].webview.html;
+    const nonce = html.match(/<script nonce="([^"]+)">/);
+    const scriptPolicy = html.match(/script-src ([^;]+);/);
+    assert.ok(nonce);
+    assert.ok(scriptPolicy);
+    assert.ok(scriptPolicy[1].includes(`'nonce-${nonce[1]}'`));
+    assert.doesNotMatch(scriptPolicy[1], /'unsafe-inline'/);
+    assert.match(html, /id="error-banner" role="alert" aria-live="assertive"/);
 });
 
 test('actualiza cambios sin guardar, muestra errores y se recupera', async t => {

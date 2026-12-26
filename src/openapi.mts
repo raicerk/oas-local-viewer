@@ -16,6 +16,7 @@ import {
 } from '@redocly/openapi-core';
 
 const maxReferenceBytes = 5 * 1024 * 1024;
+export const maxDocumentBytes = 5 * 1024 * 1024;
 const config = createConfig({ extends: ['spec'] });
 
 class ReferenceAccessError extends Error {}
@@ -345,6 +346,12 @@ function findUnbundledReference(value: unknown): string | undefined {
 
 export async function validateOpenApi(options: ValidationOptions): Promise<ValidationResult> {
     const file = options.documentPath ?? path.join(process.cwd(), 'untitled-openapi.yaml');
+    if (Buffer.byteLength(options.text, 'utf8') > maxDocumentBytes) {
+        return {
+            issues: [issue(file, 'El documento OpenAPI supera el límite de 5 MiB.')],
+            localFiles: new Set()
+        };
+    }
     let parsed: unknown;
     try {
         parsed = options.json ? JSON.parse(options.text) : yaml.load(options.text);

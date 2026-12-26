@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs/promises';
+import { randomBytes } from 'crypto';
 import type { ValidationIssue } from './openapi.mjs' with { 'resolution-mode': 'import' };
 
 // Obtiene la ruta real en disco de los assets de swagger-ui-dist
@@ -11,6 +12,7 @@ export function activate(context: vscode.ExtensionContext) {
     let activeDoc: vscode.TextDocument | undefined = undefined;
     let webviewReady = false;
     let revision = 0;
+    let documentGeneration = 0;
     let validation: AbortController | undefined;
     let pendingValidation: NodeJS.Timeout | undefined;
     let localFiles = new Set<string>();
@@ -21,7 +23,7 @@ export function activate(context: vscode.ExtensionContext) {
 
     function sendMessage(
         panel: vscode.WebviewPanel,
-        message: { type: 'updateSpec'; spec: object; revision: number }
+        message: { type: 'updateSpec'; spec: object; revision: number; documentGeneration: number }
             | { type: 'validationError'; message: string; revision: number }
     ) {
         const reportFailure = (error?: unknown) => {
@@ -112,23 +114,40 @@ export function activate(context: vscode.ExtensionContext) {
 
     function scheduleValidation(panel: vscode.WebviewPanel, document: vscode.TextDocument, immediate: boolean) {
         const currentRevision = ++revision;
+        const currentDocumentGeneration = documentGeneration;
         validation?.abort();
         if (pendingValidation) {
             clearTimeout(pendingValidation);
         }
         const controller = new AbortController();
         validation = controller;
-        const text = document.getText();
         const isCurrent = () => currentPanel === panel && activeDoc === document &&
             revision === currentRevision && !controller.signal.aborted;
         pendingValidation = setTimeout(() => {
             pendingValidation = undefined;
             void (async () => {
                 try {
-                    const { validateOpenApi } = await import('./openapi.mjs');
+                    const { validateOpenApi, maxDocumentBytes } = await import('./openapi.mjs');
                     if (!isCurrent()) {
                         return;
                     }
+                    const length = document.offsetAt(document.lineAt(document.lineCount - 1).range.end);
+                    if (length > maxDocumentBytes) {
+                        const message = 'El documento OpenAPI supera el límite de 5 MiB.';
+                        clearWatchers();
+                        publishDiagnostics(document, [{
+                            file: document.uri.fsPath,
+                            line: 0,
+                            column: 0,
+                            endLine: 0,
+                            endColumn: 1,
+                            severity: 'error',
+                            message
+                        }]);
+                        sendMessage(panel, { type: 'validationError', message, revision: currentRevision });
+                        return;
+                    }
+                    const text = document.getText();
                     const file = document.uri.scheme === 'file' ? document.uri.fsPath : undefined;
                     const folders = vscode.workspace.workspaceFolders;
                     const roots = folders?.length
@@ -160,7 +179,10 @@ export function activate(context: vscode.ExtensionContext) {
                     watchReferences(result.localFiles);
                     publishDiagnostics(document, result.issues);
                     if (result.spec) {
-                        sendMessage(panel, { type: 'updateSpec', spec: result.spec, revision: currentRevision });
+                        sendMessage(panel, {
+                            type: 'updateSpec', spec: result.spec, revision: currentRevision,
+                            documentGeneration: currentDocumentGeneration
+                        });
                     } else {
                         const message = result.issues[0]?.message ?? 'No se pudo validar la especificación.';
                         sendMessage(panel, { type: 'validationError', message, revision: currentRevision });
@@ -197,6 +219,9 @@ export function activate(context: vscode.ExtensionContext) {
         diagnostics.clear();
         approvals.clear();
         remoteCache.clear();
+        if (activeDoc?.uri.toString() !== editor.document.uri.toString()) {
+            documentGeneration++;
+        }
         activeDoc = editor.document;
 
         if (currentPanel) {
@@ -275,11 +300,12 @@ function getWebviewContent(
     cssUri: vscode.Uri,
     bundleJsUri: vscode.Uri
 ): string {
+    const nonce = randomBytes(16).toString('base64');
     return `<!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource} 'unsafe-inline'; img-src ${webview.cspSource} data: https:; connect-src *;">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource} 'nonce-${nonce}'; img-src ${webview.cspSource} data: https:; connect-src *;">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" type="text/css" href="${cssUri}">
     <style>
@@ -300,12 +326,13 @@ function getWebviewContent(
     </style>
 </head>
 <body>
-    <div id="error-banner"></div>
+    <div id="error-banner" role="alert" aria-live="assertive"></div>
     <div id="swagger-ui"></div>
 
     <script src="${bundleJsUri}"></script>
-    <script>
+    <script nonce="${nonce}">
         let ui = null;
+        let currentDocumentGeneration = null;
         let lastRevision = 0;
         const errorBanner = document.getElementById('error-banner');
         const swaggerContainer = document.getElementById('swagger-ui');
@@ -318,18 +345,20 @@ function getWebviewContent(
             }
             lastRevision = message.revision;
 
-            if (message.type === 'updateSpec' && message.spec) {
+            if (message.type === 'updateSpec' && message.spec && Number.isSafeInteger(message.documentGeneration)) {
                 errorBanner.style.display = 'none';
                 swaggerContainer.style.display = '';
-                if (!ui) {
+                if (!ui || currentDocumentGeneration !== message.documentGeneration) {
                     ui = SwaggerUIBundle({
                         spec: message.spec,
                         dom_id: '#swagger-ui',
                         deepLinking: false,
+                        persistAuthorization: false,
                         presets: [
                             SwaggerUIBundle.presets.apis
                         ]
                     });
+                    currentDocumentGeneration = message.documentGeneration;
                 } else {
                     // Actualiza la especificación sin perder el estado ni recargar toda la página
                     ui.specActions.updateJsonSpec(message.spec);

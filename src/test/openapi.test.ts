@@ -73,6 +73,15 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
         }
     });
 
+    test('limits the main document by UTF-8 bytes before parsing', async () => {
+        const { maxDocumentBytes } = await import('../openapi.mjs');
+        const atLimit = await validate(' '.repeat(maxDocumentBytes), { json: true });
+        assert.ok(atLimit.issues.some(problem => /sintaxis JSON/.test(problem.message)));
+        const overLimit = await validate('é'.repeat(maxDocumentBytes / 2 + 1), { json: true });
+        assert.ok(overLimit.issues.some(problem => /límite de 5 MiB/.test(problem.message)));
+        assert.strictEqual(overLimit.spec, undefined);
+    });
+
     test('bundles local references and rejects paths outside the workspace', async () => {
         await fs.writeFile(path.join(workspace, 'pet.yaml'), 'type: object\nproperties:\n  name:\n    type: string\n');
         await fs.writeFile(path.join(directory, 'outside.yaml'), 'type: string\n');

@@ -104,6 +104,7 @@ paths:
         await replaceText('info: [');
         await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
         assert.match(await frame.locator('#error-banner').innerText(), /Error de sintaxis YAML/);
+        assert.strictEqual(await frame.locator('#error-banner').getAttribute('role'), 'alert');
 
         await replaceText(spec('Recovered API'));
         await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 5000 });
@@ -186,5 +187,88 @@ components:
         await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 8000 });
         await fs.writeFile(nested, 'type: string\n');
         await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 8000 });
+    });
+
+    test('sends entered credentials and clears them when switching documents', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        const requests: { method: string; authorization: string | undefined }[] = [];
+        for (const context of browser.contexts()) {
+            await context.route('https://api.example.test/**', async route => {
+                const request = route.request();
+                requests.push({ method: request.method(), authorization: request.headers().authorization });
+                await route.fulfill({
+                    status: 200,
+                    headers: {
+                        'access-control-allow-origin': '*',
+                        'access-control-allow-methods': 'GET, OPTIONS',
+                        'access-control-allow-headers': 'authorization, content-type',
+                        'content-type': 'application/json'
+                    },
+                    body: '{"ok":true}'
+                });
+            });
+        }
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-api-'));
+        const file = path.join(directory, 'api.yaml');
+        await fs.writeFile(file, `openapi: 3.0.3
+info:
+  title: Mock API
+  version: 1.0.0
+servers:
+  - url: https://api.example.test
+security:
+  - BearerAuth: []
+paths:
+  /example:
+    get:
+      responses:
+        '200':
+          description: OK
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+`);
+        textDocument = await vscode.workspace.openTextDocument(file);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        const frame = await waitForSwagger();
+        await frame.locator('.auth-wrapper .authorize').click();
+        await frame.locator('.dialog-ux input').first().fill('synthetic-test-token');
+        await frame.locator('.dialog-ux .auth-btn-wrapper .authorize').click();
+        await frame.locator('.dialog-ux .btn-done').click();
+        await frame.locator('.opblock-summary').click();
+        await frame.locator('.try-out__btn').click();
+        await frame.locator('.execute').click();
+        const deadline = Date.now() + 5000;
+        while (!requests.some(request => request.method === 'GET') && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.ok(requests.some(request =>
+            request.method === 'GET' && request.authorization === 'Bearer synthetic-test-token'
+        ), JSON.stringify(requests));
+
+        const secondFile = path.join(directory, 'second.yaml');
+        await fs.writeFile(secondFile, (await fs.readFile(file, 'utf8')).replace('Mock API', 'Second Mock API'));
+        textDocument = await vscode.workspace.openTextDocument(secondFile);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        await frame.waitForFunction(
+            () => document.querySelector('.info .title')?.textContent?.includes('Second Mock API'),
+            undefined, { timeout: 5000 }
+        );
+        await frame.locator('.opblock-summary').click();
+        await frame.locator('.try-out__btn').click();
+        await frame.locator('.execute').click();
+        const secondDeadline = Date.now() + 5000;
+        while (requests.filter(request => request.method === 'GET').length < 2 && Date.now() < secondDeadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        const gets = requests.filter(request => request.method === 'GET');
+        assert.strictEqual(gets.length, 2, JSON.stringify(requests));
+        assert.strictEqual(gets[1].authorization, undefined);
     });
 });
