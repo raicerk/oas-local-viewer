@@ -1,0 +1,113 @@
+/// <reference lib="dom" />
+
+import * as assert from 'assert';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { chromium, Browser, Frame } from 'playwright-core';
+import * as vscode from 'vscode';
+
+suite('Swagger UI webview', () => {
+    let browser: Browser | undefined;
+    let directory: string | undefined;
+    let textDocument: vscode.TextDocument | undefined;
+
+    teardown(async () => {
+        if (textDocument?.isDirty) {
+            await textDocument.save();
+        }
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        if (browser) {
+            await browser.close();
+        }
+        if (directory) {
+            await fs.rm(directory, { recursive: true, maxRetries: 10, retryDelay: 200 });
+        }
+        browser = undefined;
+        directory = undefined;
+        textDocument = undefined;
+    });
+
+    async function waitForSwagger(): Promise<Frame> {
+        assert.ok(browser);
+        const deadline = Date.now() + 15000;
+        while (Date.now() < deadline) {
+            for (const context of browser.contexts()) {
+                for (const page of context.pages()) {
+                    for (const frame of page.frames()) {
+                        if (await frame.locator('.swagger-ui .info .title').count()) {
+                            return frame;
+                        }
+                    }
+                }
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        const frames = browser.contexts().flatMap(context =>
+            context.pages().flatMap(page => page.frames())
+        );
+        const details = await Promise.all(frames.map(async frame => {
+            const container = frame.locator('#swagger-ui');
+            const count = await container.count();
+            return `${frame.url()} (container: ${count}, content: ${count ? await container.innerText() : ''})`;
+        }));
+        throw new Error(`Swagger UI did not render in the VS Code webview. Frames: ${details.join(', ')}`);
+    }
+
+    async function replaceText(text: string): Promise<void> {
+        assert.ok(textDocument);
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(textDocument.uri, new vscode.Range(textDocument.positionAt(0), textDocument.positionAt(textDocument.getText().length)), text);
+        assert.strictEqual(await vscode.workspace.applyEdit(edit), true);
+    }
+
+    test('renders and updates specifications and recovers from YAML errors', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port, 'VS Code debugging port is required');
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        const spec = (title: string) => `openapi: 3.0.3
+info:
+  title: ${title}
+  version: 1.0.0
+paths:
+  /hello:
+    get:
+      responses:
+        '200':
+          description: OK
+`;
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-test-'));
+        const file = path.join(directory, 'api.yaml');
+        await fs.writeFile(file, spec('Initial API'));
+        textDocument = await vscode.workspace.openTextDocument(file);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+
+        const frame = await waitForSwagger();
+        assert.match(await frame.locator('.info .title').innerText(), /Initial API/);
+        assert.match(await frame.locator('.opblock-summary-path').innerText(), /\/hello/);
+        const operation = frame.locator('.opblock-get');
+        await operation.waitFor({ state: 'visible', timeout: 5000 });
+        assert.strictEqual(await operation.evaluate(element => getComputedStyle(element).borderTopColor), 'rgb(97, 175, 254)');
+
+        await replaceText(spec('Updated API'));
+        assert.strictEqual(textDocument.isDirty, true);
+        await frame.waitForFunction(title => document.querySelector('.info .title')?.textContent?.includes(title), 'Updated API', { timeout: 5000 });
+
+        await replaceText('info: [');
+        await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
+        assert.match(await frame.locator('#error-banner').innerText(), /Error de sintaxis YAML/);
+
+        await replaceText(spec('Recovered API'));
+        await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 5000 });
+        await frame.waitForFunction(title => document.querySelector('.info .title')?.textContent?.includes(title), 'Recovered API', { timeout: 5000 });
+
+        await textDocument.save();
+        const secondFile = path.join(directory, 'second.yaml');
+        await fs.writeFile(secondFile, spec('Second API'));
+        textDocument = await vscode.workspace.openTextDocument(secondFile);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        await frame.waitForFunction(title => document.querySelector('.info .title')?.textContent?.includes(title), 'Second API', { timeout: 5000 });
+    });
+});

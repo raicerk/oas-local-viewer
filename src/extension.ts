@@ -7,7 +7,8 @@ const swaggerUiDistPath = path.dirname(require.resolve('swagger-ui-dist/package.
 
 export function activate(context: vscode.ExtensionContext) {
     let currentPanel: vscode.WebviewPanel | undefined = undefined;
-    let activeDocUri: vscode.Uri | undefined = undefined;
+    let activeDoc: vscode.TextDocument | undefined = undefined;
+    let webviewReady = false;
 
     const disposable = vscode.commands.registerCommand('oasPreview.open', () => {
         const editor = vscode.window.activeTextEditor;
@@ -16,10 +17,13 @@ export function activate(context: vscode.ExtensionContext) {
             return;
         }
 
-        activeDocUri = editor.document.uri;
+        activeDoc = editor.document;
 
         if (currentPanel) {
             currentPanel.reveal(vscode.ViewColumn.Beside);
+            if (webviewReady) {
+                sendSpecToWebview(currentPanel, activeDoc.getText());
+            }
         } else {
             currentPanel = vscode.window.createWebviewPanel(
                 'oasPreview',
@@ -40,28 +44,30 @@ export function activate(context: vscode.ExtensionContext) {
                 vscode.Uri.file(path.join(swaggerUiDistPath, 'swagger-ui-bundle.js'))
             );
 
-            currentPanel.webview.html = getWebviewContent(
-                currentPanel.webview,
+            const panel = currentPanel;
+            panel.webview.onDidReceiveMessage(message => {
+                if (message?.type === 'ready' && currentPanel === panel && activeDoc) {
+                    webviewReady = true;
+                    sendSpecToWebview(panel, activeDoc.getText());
+                }
+            }, null, context.subscriptions);
+
+            panel.webview.html = getWebviewContent(
+                panel.webview,
                 cssUri,
                 bundleJsUri
             );
 
-            currentPanel.onDidDispose(() => {
+            panel.onDidDispose(() => {
                 currentPanel = undefined;
+                webviewReady = false;
             }, null, context.subscriptions);
         }
-
-        // Enviamos el contenido inicial tras un breve margen para que cargue el script
-        setTimeout(() => {
-            if (currentPanel && editor) {
-                sendSpecToWebview(currentPanel, editor.document.getText());
-            }
-        }, 250);
     });
 
     // Escucha cambios en tiempo real mientras editas el archivo YAML
     const changeSubscription = vscode.workspace.onDidChangeTextDocument(event => {
-        if (currentPanel && activeDocUri && event.document.uri.toString() === activeDocUri.toString()) {
+        if (currentPanel && webviewReady && activeDoc && event.document.uri.toString() === activeDoc.uri.toString()) {
             sendSpecToWebview(currentPanel, event.document.getText());
         }
     });
@@ -140,6 +146,7 @@ function getWebviewContent(
                 errorBanner.style.display = 'block';
             }
         });
+        acquireVsCodeApi().postMessage({ type: 'ready' });
     </script>
 </body>
 </html>`;

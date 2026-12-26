@@ -10,11 +10,11 @@ suite('OAS Local Preview', () => {
         );
     }
 
-    async function waitForTabs(count: number): Promise<vscode.Tab[]> {
+    async function waitForTabs(count: number, focused = false): Promise<vscode.Tab[]> {
         const deadline = Date.now() + 5000;
         do {
             const tabs = await previewTabs();
-            if (tabs.length === count) {
+            if (tabs.length === count && (!focused || vscode.window.tabGroups.activeTabGroup.activeTab === tabs[0])) {
                 return tabs;
             }
             await new Promise(resolve => setTimeout(resolve, 50));
@@ -46,10 +46,10 @@ suite('OAS Local Preview', () => {
         );
         await vscode.window.showTextDocument(second, vscode.ViewColumn.One);
         await vscode.commands.executeCommand('oasPreview.open');
-        const [reused] = await waitForTabs(1);
+        const [reused] = await waitForTabs(1, true);
         assert.strictEqual(reused, original);
 
-        assert.strictEqual(await vscode.window.tabGroups.close(reused), true);
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
         await waitForTabs(0);
         await vscode.window.showTextDocument(second, vscode.ViewColumn.One);
         await vscode.commands.executeCommand('oasPreview.open');

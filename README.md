@@ -6,9 +6,8 @@ todavía no se ha guardado, y muestra la vista previa en un panel lateral. Los
 archivos de Swagger UI se incluyen en la extensión: no se necesita un servidor
 local ni descargar la interfaz desde una CDN.
 
-> Estado: prototipo, versión 0.0.1. La compilación está configurada, pero aún
-> faltan pruebas funcionales y mejoras antes de considerarla lista para una
-> publicación o uso de producción.
+> Estado: prototipo, versión 0.0.1. Dispone de pruebas automatizadas, pero aún
+> requiere mejoras y validación antes de considerarla lista para producción.
 
 ## Requisitos
 
@@ -30,13 +29,16 @@ Para generar el VSIX desde el código fuente:
 
 ```powershell
 npm ci
-npx vsce package
+npx vsce package --allow-missing-repository --skip-license
 code --install-extension .\oas-local-preview-0.0.1.vsix
 ```
 
 `vsce package` ejecuta la preparación de publicación definida en el proyecto,
 incluyendo la comprobación de tipos, el lint y la compilación de producción.
 El nombre del VSIX cambia si cambia la versión en `package.json`.
+Los indicadores permiten empaquetar sin repositorio declarado ni archivo de
+licencia; **no conceden una licencia**. Antes de redistribuir o publicar,
+define una licencia y completa los metadatos correspondientes.
 
 ## Uso
 
@@ -80,9 +82,8 @@ paths:
   a referencias externas. Estas solicitudes dependen de la conectividad, CORS y
   las políticas del entorno. Revisa el destino y evita exponer credenciales o
   datos sensibles al probar una API.
-- La carga inicial usa una espera fija, no una confirmación de que el panel
-  esté listo. Si la vista queda vacía, vuelve a ejecutar el comando o edita el
-  documento. Al reutilizar el panel, su título puede conservar el nombre anterior.
+- Al reutilizar el panel para otro documento, su título puede conservar el
+  nombre anterior.
 
 ## Desarrollo
 
@@ -107,7 +108,7 @@ Comandos disponibles:
 | `npm run test:unit` | Compila y ejecuta las pruebas independientes de VS Code. |
 | `npm test` | Compila y ejecuta las pruebas independientes y las de integración en un host de VS Code; puede necesitar descargar VS Code y disponer de un entorno gráfico. |
 | `npm run package` | Genera la compilación optimizada; no crea por sí solo un VSIX. |
-| `npx vsce package` | Crea el VSIX instalable. |
+| `npx vsce package --allow-missing-repository --skip-license` | Crea el VSIX instalable con los metadatos actuales. |
 
 En PowerShell, si la política local impide ejecutar `npm.ps1` o `npx.ps1`, se
 pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
@@ -119,24 +120,36 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
   VS Code y una interfaz Swagger simuladas.
 - `src/test/extension.test.ts`: prueba de integración del ciclo de vida del
   panel en un host real de VS Code.
+- `src/test/webview.test.ts`: prueba de Swagger UI real, sus estilos y las
+  actualizaciones del documento en el webview.
 - `package.json`: requisitos, comando, menú, dependencias y scripts.
 - `esbuild.js`: compilación de la extensión.
 - `.vscode/`: configuración de depuración y tareas de desarrollo.
+
+### Cobertura de pruebas
+
+Las pruebas independientes cubren apertura sin editor, cambios sin guardar,
+errores YAML, selección de documento, cierre y reutilización del panel. Incluyen
+el caso en que el webview aún no está listo. Usan simulaciones de VS Code y
+Swagger UI.
+
+Las pruebas de integración abren un host real de VS Code y comprueban el ciclo
+del panel y el contenido y estilos renderizados por Swagger UI, incluyendo
+cambios sin guardar, errores de sintaxis, recuperación y cambio de documento.
+La prueba visual usa `playwright-core` con el navegador integrado en VS Code:
+no descarga otro navegador. Durante `npm test` se abre un puerto de depuración
+local temporal, por lo que el entorno debe permitir conexiones a `127.0.0.1`.
+También se han comprobado el ciclo del panel y el renderizado de Swagger UI con
+el VSIX instalado en un perfil aislado. Las pruebas no garantizan compatibilidad
+con todas las versiones ni sustituyen una validación de seguridad o de producción.
 
 ## Pendientes para completar y mejorar
 
 Prioridades sugeridas, no funcionalidades ya implementadas:
 
-1. **Pruebas funcionales:** las pruebas independientes cubren apertura, ausencia
-   de editor, cambios sin guardar, errores YAML, cambio de documento, cierre y
-   reutilización del panel. Utilizan simulaciones y no sustituyen una prueba de
-   la interfaz real. La prueba de integración comprueba el ciclo de vida del
-   panel en un host de VS Code. Este mismo ciclo se verificó con el VSIX
-   instalado en un perfil aislado. Queda pendiente automatizar la comprobación
-   visual del contenido real de Swagger UI.
-2. **Carga fiable:** reemplazar la espera fija por un mensaje de preparación del
-   webview y evitar actualizaciones desordenadas; actualizar el título cuando
-   cambia el documento.
+2. **Carga fiable:** la carga inicial ya espera la confirmación del webview.
+   Queda por revisar la ordenación de actualizaciones y actualizar el título
+   cuando cambia el documento.
 3. **Validación y compatibilidad:** diagnosticar OpenAPI inválido, definir y
    probar las versiones compatibles y decidir si se admite JSON explícitamente.
    Diseñar y probar la resolución segura de referencias locales y externas.
@@ -152,6 +165,11 @@ acotado con pruebas pertinentes y ejecuta `npm run compile` y `npm test`. Abre
 una solicitud de cambios describiendo el comportamiento y cómo lo verificaste.
 Antes de redistribuir o publicar, acuerda y añade una licencia: actualmente no
 hay una licencia del proyecto en el repositorio.
+
+Completar los pendientes es una base para una versión candidata, no una garantía
+automática de producción. Antes de liberarla, valida el VSIX en los entornos
+objetivo, revisa seguridad y dependencias, automatiza las pruebas y acuerda
+criterios de aceptación y soporte con el equipo responsable.
 
 ### Comprobación manual del VSIX
 

@@ -11,7 +11,6 @@ const extensionSource = fs.readFileSync(extensionPath, 'utf8');
 function createHarness() {
     const panels = [];
     const warnings = [];
-    const timers = [];
     const subscriptions = [];
     let command;
     let onChange;
@@ -37,6 +36,7 @@ function createHarness() {
                     webview: {
                         cspSource: 'test-resource:',
                         asWebviewUri: uri => `test-resource:${uri.fsPath}`,
+                        onDidReceiveMessage: callback => { panel.onDidReceiveMessage = callback; },
                         postMessage: message => {
                             panel.messages.push(message);
                             if (panel.onMessage) {
@@ -66,10 +66,10 @@ function createHarness() {
     testRequire.resolve = realRequire.resolve.bind(realRequire);
     const module = { exports: {} };
     const wrapper = vm.runInThisContext(
-        `(function(require, module, exports, setTimeout) { ${extensionSource}\n})`,
+        `(function(require, module, exports) { ${extensionSource}\n})`,
         { filename: extensionPath }
     );
-    wrapper(testRequire, module, module.exports, callback => { timers.push(callback); });
+    wrapper(testRequire, module, module.exports);
     module.exports.activate({ subscriptions });
 
     return {
@@ -77,8 +77,7 @@ function createHarness() {
         warnings,
         setEditor: document => { vscode.window.activeTextEditor = document ? { document } : undefined; },
         open: () => command(),
-        change: document => onChange({ document }),
-        flush: () => { while (timers.length) { timers.shift()(); } }
+        change: document => onChange({ document })
     };
 }
 
@@ -105,6 +104,7 @@ function startWebview(panel) {
     vm.runInNewContext(match[1], {
         document: { getElementById: () => banner },
         window: { addEventListener: (_event, handler) => { panel.onMessage = handler; } },
+        acquireVsCodeApi: () => ({ postMessage: message => panel.onDidReceiveMessage(message) }),
         SwaggerUIBundle
     });
     return { banner, specs };
@@ -126,7 +126,6 @@ test('abre la vista y actualiza el contenido sin guardar', () => {
     assert.equal(panel.title, 'Swagger: api.yaml');
     assert.equal(panel.options.enableScripts, true);
     const view = startWebview(panel);
-    h.flush();
     assert.equal(view.specs[0].info.title, 'Inicial');
 
     doc.setText('openapi: 3.0.3\ninfo:\n  title: Editado');
@@ -141,7 +140,6 @@ test('muestra errores YAML y se recupera al corregirlos', () => {
     h.open();
     const [panel] = h.panels;
     const view = startWebview(panel);
-    h.flush();
 
     doc.setText('info: [');
     h.change(doc);
@@ -164,11 +162,9 @@ test('reutiliza el panel y solo sigue el documento seleccionado', () => {
     h.open();
     const [panel] = h.panels;
     const view = startWebview(panel);
-    h.flush();
 
     h.setEditor(second);
     h.open();
-    h.flush();
     assert.equal(h.panels.length, 1);
     assert.equal(panel.revealCount, 1);
     assert.equal(view.specs.at(-1).info.title, 'Segundo');
@@ -188,7 +184,6 @@ test('deja de actualizar un panel cerrado y crea otro al reabrir', () => {
     h.setEditor(doc);
     h.open();
     const [closed] = h.panels;
-    h.flush();
     closed.dispose();
     const count = closed.messages.length;
     doc.setText('info:\n  title: Nuevo');
@@ -197,8 +192,29 @@ test('deja de actualizar un panel cerrado y crea otro al reabrir', () => {
 
     h.open();
     const reopened = h.panels[1];
+    startWebview(closed);
+    assert.equal(closed.messages.length, count);
     const view = startWebview(reopened);
-    h.flush();
     assert.notEqual(reopened, closed);
     assert.equal(view.specs[0].info.title, 'Nuevo');
+});
+
+test('espera al webview y envía el documento más reciente', () => {
+    const h = createHarness();
+    const first = document('first.yaml', 'info:\n  title: Primero');
+    const second = document('second.yaml', 'info:\n  title: Segundo');
+    h.setEditor(first);
+    h.open();
+    const [panel] = h.panels;
+    first.setText('info:\n  title: Cambiado');
+    h.change(first);
+    h.setEditor(second);
+    h.open();
+    second.setText('info:\n  title: Más reciente');
+    h.change(second);
+    assert.equal(panel.messages.length, 0);
+
+    const view = startWebview(panel);
+    assert.equal(view.specs.length, 1);
+    assert.equal(view.specs[0].info.title, 'Más reciente');
 });
