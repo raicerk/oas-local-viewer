@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import * as yaml from 'js-yaml';
+import * as fs from 'fs/promises';
+import type { ValidationIssue } from './openapi.mjs' with { 'resolution-mode': 'import' };
 
 // Obtiene la ruta real en disco de los assets de swagger-ui-dist
 const swaggerUiDistPath = path.dirname(require.resolve('swagger-ui-dist/package.json'));
@@ -10,24 +11,21 @@ export function activate(context: vscode.ExtensionContext) {
     let activeDoc: vscode.TextDocument | undefined = undefined;
     let webviewReady = false;
     let revision = 0;
+    let validation: AbortController | undefined;
+    let pendingValidation: NodeJS.Timeout | undefined;
+    let localFiles = new Set<string>();
+    let referenceWatchers: vscode.FileSystemWatcher[] = [];
+    const approvals = new Map<string, Promise<boolean>>();
+    const remoteCache = new Map<string, { body: string; finalUrl: string }>();
+    const diagnostics = vscode.languages.createDiagnosticCollection('oas-local-preview');
 
-    function sendSpecToWebview(panel: vscode.WebviewPanel, yamlContent: string) {
-        const currentRevision = ++revision;
-        let message: { type: 'updateSpec'; spec: unknown; revision: number }
-            | { type: 'yamlError'; message: string; revision: number };
-
-        try {
-            message = { type: 'updateSpec', spec: yaml.load(yamlContent), revision: currentRevision };
-        } catch (error: unknown) {
-            message = {
-                type: 'yamlError',
-                message: error instanceof Error ? error.message : String(error),
-                revision: currentRevision
-            };
-        }
-
+    function sendMessage(
+        panel: vscode.WebviewPanel,
+        message: { type: 'updateSpec'; spec: object; revision: number }
+            | { type: 'validationError'; message: string; revision: number }
+    ) {
         const reportFailure = (error?: unknown) => {
-            if (currentPanel === panel && revision === currentRevision) {
+            if (currentPanel === panel && revision === message.revision) {
                 const detail = error instanceof Error ? error.message : error === undefined ? '' : String(error);
                 void vscode.window.showErrorMessage(
                     `No se pudo actualizar la vista previa de OpenAPI${detail ? `: ${detail}` : '.'}`
@@ -45,20 +43,168 @@ export function activate(context: vscode.ExtensionContext) {
         }
     }
 
+    function clearWatchers() {
+        referenceWatchers.forEach(watcher => watcher.dispose());
+        referenceWatchers = [];
+        localFiles.clear();
+    }
+
+    function sameFile(first: string, second: string): boolean {
+        return path.relative(path.resolve(first), path.resolve(second)) === '';
+    }
+
+    function publishDiagnostics(document: vscode.TextDocument, issues: ValidationIssue[]) {
+        diagnostics.clear();
+        const byUri = new Map<string, { uri: vscode.Uri; diagnostics: vscode.Diagnostic[] }>();
+        for (const problem of issues) {
+            const isRemote = /^https:/i.test(problem.file);
+            const uri = isRemote || document.uri.scheme !== 'file' || sameFile(problem.file, document.uri.fsPath)
+                ? document.uri : vscode.Uri.file(problem.file);
+            const range = isRemote
+                ? new vscode.Range(0, 0, 0, 1)
+                : new vscode.Range(problem.line, problem.column, problem.endLine, problem.endColumn);
+            const entry = byUri.get(uri.toString()) ?? { uri, diagnostics: [] };
+            const diagnostic = new vscode.Diagnostic(
+                range,
+                problem.message,
+                problem.severity === 'error' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning
+            );
+            diagnostic.source = 'OAS Local Preview';
+            entry.diagnostics.push(diagnostic);
+            byUri.set(uri.toString(), entry);
+        }
+        for (const entry of byUri.values()) {
+            diagnostics.set(entry.uri, entry.diagnostics);
+        }
+    }
+
+    function approveOrigin(origin: string): Promise<boolean> {
+        let approval = approvals.get(origin);
+        if (!approval) {
+            approval = Promise.resolve(vscode.window.showWarningMessage(
+                `La especificación solicita acceder a ${origin}. El servidor recibirá la ruta y los parámetros de las referencias. Permitir durante esta vista previa?`,
+                { modal: true },
+                'Permitir'
+            )).then(choice => choice === 'Permitir');
+            approvals.set(origin, approval);
+        }
+        return approval;
+    }
+
+    function watchReferences(files: Set<string>) {
+        clearWatchers();
+        localFiles = files;
+        for (const file of files) {
+            const watcher = vscode.workspace.createFileSystemWatcher(
+                new vscode.RelativePattern(path.dirname(file), path.basename(file))
+            );
+            const refresh = () => {
+                if (currentPanel && activeDoc && webviewReady) {
+                    scheduleValidation(currentPanel, activeDoc, false);
+                }
+            };
+            watcher.onDidChange(refresh);
+            watcher.onDidCreate(refresh);
+            watcher.onDidDelete(refresh);
+            referenceWatchers.push(watcher);
+        }
+    }
+
+    function scheduleValidation(panel: vscode.WebviewPanel, document: vscode.TextDocument, immediate: boolean) {
+        const currentRevision = ++revision;
+        validation?.abort();
+        if (pendingValidation) {
+            clearTimeout(pendingValidation);
+        }
+        const controller = new AbortController();
+        validation = controller;
+        const text = document.getText();
+        const isCurrent = () => currentPanel === panel && activeDoc === document &&
+            revision === currentRevision && !controller.signal.aborted;
+        pendingValidation = setTimeout(() => {
+            pendingValidation = undefined;
+            void (async () => {
+                try {
+                    const { validateOpenApi } = await import('./openapi.mjs');
+                    if (!isCurrent()) {
+                        return;
+                    }
+                    const file = document.uri.scheme === 'file' ? document.uri.fsPath : undefined;
+                    const folders = vscode.workspace.workspaceFolders;
+                    const roots = folders?.length
+                        ? folders.filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath)
+                        : file ? [path.dirname(file)] : [];
+                    const result = await validateOpenApi({
+                        text,
+                        documentPath: file,
+                        json: path.extname(document.fileName).toLowerCase() === '.json',
+                        workspaceRoots: roots,
+                        trusted: vscode.workspace.isTrusted,
+                        signal: controller.signal,
+                        readLocal: async (requested, canonical) => {
+                            const openDocument = vscode.workspace.textDocuments.find(candidate =>
+                                candidate.uri.scheme === 'file' &&
+                                (sameFile(candidate.uri.fsPath, requested) || sameFile(candidate.uri.fsPath, canonical))
+                            );
+                            return openDocument ? openDocument.getText() : fs.readFile(canonical, 'utf8');
+                        },
+                        approveOrigin: async origin => {
+                            controller.signal.throwIfAborted();
+                            return approveOrigin(origin);
+                        },
+                        remoteCache
+                    });
+                    if (!isCurrent()) {
+                        return;
+                    }
+                    watchReferences(result.localFiles);
+                    publishDiagnostics(document, result.issues);
+                    if (result.spec) {
+                        sendMessage(panel, { type: 'updateSpec', spec: result.spec, revision: currentRevision });
+                    } else {
+                        const message = result.issues[0]?.message ?? 'No se pudo validar la especificación.';
+                        sendMessage(panel, { type: 'validationError', message, revision: currentRevision });
+                    }
+                } catch (error: unknown) {
+                    if (!isCurrent()) {
+                        return;
+                    }
+                    const message = `No se pudo validar OpenAPI: ${error instanceof Error ? error.message : String(error)}`;
+                    publishDiagnostics(document, [{
+                        file: document.uri.fsPath,
+                        line: 0,
+                        column: 0,
+                        endLine: 0,
+                        endColumn: 1,
+                        severity: 'error',
+                        message
+                    }]);
+                    sendMessage(panel, { type: 'validationError', message, revision: currentRevision });
+                }
+            })();
+        }, immediate ? 0 : 200);
+    }
+
     const disposable = vscode.commands.registerCommand('oasPreview.open', () => {
         const editor = vscode.window.activeTextEditor;
         if (!editor) {
-            vscode.window.showWarningMessage('Abre un archivo YAML de OpenAPI primero.');
+            vscode.window.showWarningMessage('Abre un archivo YAML o JSON de OpenAPI primero.');
             return;
         }
 
+        validation?.abort();
+        clearWatchers();
+        diagnostics.clear();
+        approvals.clear();
+        remoteCache.clear();
         activeDoc = editor.document;
 
         if (currentPanel) {
             currentPanel.title = `Swagger: ${path.basename(editor.document.fileName)}`;
             currentPanel.reveal(vscode.ViewColumn.Beside);
             if (webviewReady) {
-                sendSpecToWebview(currentPanel, activeDoc.getText());
+                sendMessage(currentPanel, { type: 'validationError', message: 'Validando OpenAPI...', revision: ++revision });
+                scheduleValidation(currentPanel, activeDoc, true);
             }
         } else {
             currentPanel = vscode.window.createWebviewPanel(
@@ -84,7 +230,7 @@ export function activate(context: vscode.ExtensionContext) {
             panel.webview.onDidReceiveMessage(message => {
                 if (message?.type === 'ready' && currentPanel === panel && activeDoc) {
                     webviewReady = true;
-                    sendSpecToWebview(panel, activeDoc.getText());
+                    scheduleValidation(panel, activeDoc, true);
                 }
             }, null, context.subscriptions);
 
@@ -99,19 +245,29 @@ export function activate(context: vscode.ExtensionContext) {
                     currentPanel = undefined;
                     activeDoc = undefined;
                     webviewReady = false;
+                    validation?.abort();
+                    if (pendingValidation) {
+                        clearTimeout(pendingValidation);
+                    }
+                    clearWatchers();
+                    diagnostics.clear();
+                    approvals.clear();
+                    remoteCache.clear();
                 }
             }, null, context.subscriptions);
         }
     });
 
-    // Escucha cambios en tiempo real mientras editas el archivo YAML
     const changeSubscription = vscode.workspace.onDidChangeTextDocument(event => {
-        if (currentPanel && webviewReady && activeDoc && event.document.uri.toString() === activeDoc.uri.toString()) {
-            sendSpecToWebview(currentPanel, event.document.getText());
+        if (currentPanel && webviewReady && activeDoc &&
+            (event.document.uri.toString() === activeDoc.uri.toString() ||
+                (event.document.uri.scheme === 'file' &&
+                    [...localFiles].some(file => sameFile(file, event.document.uri.fsPath))))) {
+            scheduleValidation(currentPanel, activeDoc, false);
         }
     });
 
-    context.subscriptions.push(disposable, changeSubscription);
+    context.subscriptions.push(disposable, changeSubscription, diagnostics);
 }
 
 function getWebviewContent(
@@ -152,10 +308,11 @@ function getWebviewContent(
         let ui = null;
         let lastRevision = 0;
         const errorBanner = document.getElementById('error-banner');
+        const swaggerContainer = document.getElementById('swagger-ui');
 
         window.addEventListener('message', event => {
             const message = event.data;
-            if (!message || (message.type !== 'updateSpec' && message.type !== 'yamlError') ||
+            if (!message || (message.type !== 'updateSpec' && message.type !== 'validationError') ||
                 !Number.isSafeInteger(message.revision) || message.revision <= lastRevision) {
                 return;
             }
@@ -163,6 +320,7 @@ function getWebviewContent(
 
             if (message.type === 'updateSpec' && message.spec) {
                 errorBanner.style.display = 'none';
+                swaggerContainer.style.display = '';
                 if (!ui) {
                     ui = SwaggerUIBundle({
                         spec: message.spec,
@@ -176,9 +334,10 @@ function getWebviewContent(
                     // Actualiza la especificación sin perder el estado ni recargar toda la página
                     ui.specActions.updateJsonSpec(message.spec);
                 }
-            } else if (message.type === 'yamlError') {
-                errorBanner.textContent = 'Error de sintaxis YAML: ' + message.message;
+            } else if (message.type === 'validationError') {
+                errorBanner.textContent = message.message;
                 errorBanner.style.display = 'block';
+                swaggerContainer.style.display = 'none';
             }
         });
         acquireVsCodeApi().postMessage({ type: 'ready' });

@@ -42,13 +42,14 @@ define una licencia y completa los metadatos correspondientes.
 
 ## Uso
 
-1. Abre en el editor un archivo `.yaml` o `.yml` con una especificación OpenAPI.
+1. Abre en el editor un archivo `.yaml`, `.yml` o `.json` con una
+   especificación OpenAPI 3.0.x o 3.1.x.
 2. Pulsa el icono de vista previa en el título del editor o ejecuta desde la
    paleta de comandos (`Ctrl+Shift+P` / `Cmd+Shift+P`) **Previsualizar OpenAPI
    (Swagger UI)**.
-3. La vista se abre al lado del editor y recibe los cambios al escribir. Si el
-   YAML tiene un error de sintaxis, se muestra un aviso en el panel; corrígelo
-   para continuar.
+3. La vista se abre al lado del editor y recibe los cambios al escribir. Los
+   errores de sintaxis o validación aparecen en el panel y en **Problemas**;
+   corrígelos para recuperar la vista previa.
 4. Para visualizar otro documento, selecciónalo en el editor y ejecuta de nuevo
    el comando. Existe un único panel de vista previa.
 
@@ -70,13 +71,29 @@ paths:
 
 ### Alcance y precauciones
 
-- El botón del editor se muestra para `.yaml` y `.yml`. El comando usa el editor
-  de texto activo y analiza su contenido como YAML; no verifica que sea una
-  especificación OpenAPI válida. Los errores semánticos de OpenAPI no se
-  presentan como diagnósticos del editor.
-- La vista previa se alimenta del documento actual; no hay una implementación
-  específica para resolver referencias `$ref` a archivos locales. No se debe
-  asumir que las especificaciones divididas en varios archivos funcionarán.
+- El botón del editor se muestra para `.yaml`, `.yml` y `.json`. El contenido
+  se valida con las reglas de especificación de Redocly antes de enviarlo a
+  Swagger UI; los archivos `.json` deben contener JSON estricto. Se admite
+  OpenAPI 3.0.x y 3.1.x con las limitaciones indicadas más abajo.
+- Las referencias locales pueden apuntar a archivos dentro de cualquiera de
+  las carpetas del espacio de trabajo; si no hay ninguna carpeta abierta, se
+  limitan a la carpeta del documento. Los enlaces simbólicos no pueden salir
+  de esos límites. También se usa el contenido sin guardar de archivos
+  referenciados que estén abiertos y se vuelven a validar sus cambios.
+- Las referencias externas solo se cargan en espacios de trabajo confiables.
+  Las remotas deben usar HTTPS sin credenciales en la URL y requieren
+  confirmación explícita por origen, incluidas las redirecciones a otros
+  orígenes. Cada archivo referenciado está limitado a 5 MiB. La aprobación y
+  la caché remota duran hasta cerrar el panel o volver a ejecutar el comando;
+  vuelve a ejecutar el comando para solicitar otra vez el contenido remoto.
+- **Limitación de OpenAPI 3.1:** se acepta `$id` en el documento principal
+  cuando este no contiene referencias; no se consulta la URL del identificador.
+  Los documentos referenciados con `$id`, los documentos que combinan `$id`
+  con referencias y cualquier `$dynamicRef` o `$recursiveRef` se rechazan con
+  un diagnóstico: el resolutor actual no implementa de forma segura su alcance.
+  La compatibilidad con JSON Schema 2020-12 todavía no está completada ni
+  verificada. La validación tampoco sustituye la comprobación funcional de
+  cada API.
 - Los recursos de la interfaz son locales, pero las operaciones de Swagger UI
   pueden realizar solicitudes de red, por ejemplo al probar endpoints o acceder
   a referencias externas. Estas solicitudes dependen de la conectividad, CORS y
@@ -113,7 +130,9 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
 
 ### Estructura
 
-- `src/extension.ts`: comando, ciclo de vida del panel, análisis YAML y webview.
+- `src/extension.ts`: comando, ciclo de vida del panel, diagnósticos y webview.
+- `src/openapi.mts`: validación OpenAPI y resolución de referencias.
+- `src/test/openapi.test.ts`: pruebas de validación y resolución de referencias.
 - `test/extension.test.cjs`: pruebas del flujo de la extensión con una API de
   VS Code y una interfaz Swagger simuladas.
 - `src/test/extension.test.ts`: prueba de integración del ciclo de vida del
@@ -127,13 +146,16 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
 ### Cobertura de pruebas
 
 Las pruebas independientes cubren apertura sin editor, cambios sin guardar,
-errores YAML, selección de documento, cierre y reutilización del panel. Incluyen
-el caso en que el webview aún no está listo, mensajes fuera de orden y errores
-de entrega. Usan simulaciones de VS Code y Swagger UI.
+errores, selección de documento, cierre y reutilización del panel. Incluyen el
+caso en que el webview aún no está listo, mensajes fuera de orden y errores de
+entrega. Usan simulaciones de VS Code y Swagger UI.
 
 Las pruebas de integración abren un host real de VS Code y comprueban el ciclo
 del panel y el contenido y estilos renderizados por Swagger UI, incluyendo
-cambios sin guardar, errores de sintaxis, recuperación y cambio de documento.
+cambios sin guardar, errores de sintaxis y estructura, recuperación, cambio de
+documento y referencias locales anidadas. Las pruebas del validador cubren
+JSON, YAML, versiones, restricciones locales y consentimiento HTTPS; las
+solicitudes de red de estas pruebas están simuladas.
 La prueba visual usa `playwright-core` con el navegador integrado en VS Code:
 no descarga otro navegador. Durante `npm test` se abre un puerto de depuración
 local temporal, por lo que el entorno debe permitir conexiones a `127.0.0.1`.
@@ -145,16 +167,19 @@ con todas las versiones ni sustituyen una validación de seguridad o de producci
 
 La vista espera a que el webview esté listo y envía el contenido más reciente.
 Al abrir otro documento reutiliza el panel y actualiza su título. Las
-actualizaciones y los errores de sintaxis llevan una revisión para descartar
-mensajes antiguos; si falla la entrega vigente, VS Code muestra un error.
+actualizaciones y los errores de validación llevan una revisión para descartar
+mensajes antiguos; si falla la entrega vigente, VS Code muestra un error. La
+vista se oculta mientras hay un error para no confundirla con el documento activo.
 
 ## Pendientes para completar y mejorar
 
-Prioridades sugeridas, no funcionalidades ya implementadas:
+Prioridades pendientes:
 
-3. **Validación y compatibilidad:** diagnosticar OpenAPI inválido, definir y
-   probar las versiones compatibles y decidir si se admite JSON explícitamente.
-   Diseñar y probar la resolución segura de referencias locales y externas.
+3. **Validación y compatibilidad (parcial):** completar y verificar la
+   compatibilidad con JSON Schema 2020-12 en OpenAPI 3.1, en particular `$id` y
+   las referencias dinámicas, sin permitir accesos fuera de los límites
+   autorizados. Ampliar las pruebas de compatibilidad antes de considerarla
+   completa.
 4. **Robustez y seguridad:** revisar permisos y política de contenido del
    webview, manejo de fallos de mensajes y archivos, documentos grandes,
    accesibilidad y comportamiento al probar APIs o usar autenticación.
@@ -180,7 +205,7 @@ VS Code. Abre un archivo como el ejemplo de arriba y verifica:
 
 1. El comando abre Swagger UI y muestra el título y el endpoint de la API.
 2. Un cambio sin guardar aparece en la vista previa.
-3. Un YAML inválido muestra el error y, al corregirlo, el aviso desaparece.
+3. Un YAML o JSON inválido muestra el error y, al corregirlo, el aviso desaparece.
 4. Al abrir la vista para otro archivo se reutiliza el panel y sus cambios se
    reflejan; los cambios del archivo anterior ya no deben actualizarlo.
 5. Después de cerrar el panel, ejecutar nuevamente el comando abre otro.

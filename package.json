@@ -24,7 +24,7 @@
     "menus": {
       "editor/title": [
         {
-          "when": "resourceExtname == .yaml || resourceExtname == .yml",
+          "when": "resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .json",
           "command": "oasPreview.open",
           "group": "navigation"
         }
@@ -66,6 +66,7 @@
     "serialize-javascript": "^7.0.6"
   },
   "dependencies": {
+    "@redocly/openapi-core": "2.99.0",
     "js-yaml": "^5.6.1",
     "swagger-ui-dist": "^5.36.0"
   }

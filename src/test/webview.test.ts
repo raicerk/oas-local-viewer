@@ -65,6 +65,13 @@ suite('Swagger UI webview', () => {
         const port = process.env.OAS_TEST_DEBUG_PORT;
         assert.ok(port, 'VS Code debugging port is required');
         browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        const identifierRequests: string[] = [];
+        for (const context of browser.contexts()) {
+            await context.route('https://example.test/**', async route => {
+                identifierRequests.push(route.request().url());
+                await route.abort();
+            });
+        }
         const spec = (title: string) => `openapi: 3.0.3
 info:
   title: ${title}
@@ -103,18 +110,81 @@ paths:
         await frame.waitForFunction(title => document.querySelector('.info .title')?.textContent?.includes(title), 'Recovered API', { timeout: 5000 });
 
         await textDocument.save();
-        const secondFile = path.join(directory, 'second.yaml');
-        await fs.writeFile(secondFile, spec('Second API'));
+        const secondFile = path.join(directory, 'second.json');
+        const json = (title: string) => JSON.stringify({
+            openapi: '3.1.0', info: { title, version: '1.0.0' }, paths: {},
+            components: { schemas: { Pet: { $id: 'https://example.test/pet', type: 'string' } } }
+        });
+        await fs.writeFile(secondFile, json('Second API'));
         textDocument = await vscode.workspace.openTextDocument(secondFile);
         await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
         await vscode.commands.executeCommand('oasPreview.open');
         await frame.waitForFunction(title => document.querySelector('.info .title')?.textContent?.includes(title), 'Second API', { timeout: 5000 });
+        await frame.waitForTimeout(500);
+        assert.deepStrictEqual(identifierRequests, []);
         await frame.evaluate(() => {
             window.dispatchEvent(new MessageEvent('message', {
-                data: { type: 'yamlError', message: 'error anterior', revision: 1 }
+                data: { type: 'validationError', message: 'error anterior', revision: 1 }
             }));
         });
         assert.strictEqual(await frame.locator('#error-banner').isVisible(), false);
         assert.match(await frame.locator('.info .title').innerText(), /Second API/);
+
+        await replaceText(JSON.stringify({ openapi: '3.1.0', info: { title: 'Invalid API' }, paths: {} }));
+        await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
+        assert.strictEqual(await frame.locator('#swagger-ui').isVisible(), false);
+        assert.ok(vscode.languages.getDiagnostics(textDocument.uri).some(item =>
+            item.source === 'OAS Local Preview' && item.severity === vscode.DiagnosticSeverity.Error
+        ));
+        await replaceText(json('Recovered JSON API'));
+        await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 5000 });
+        await frame.waitForFunction(title => document.querySelector('.info .title')?.textContent?.includes(title), 'Recovered JSON API', { timeout: 5000 });
+    });
+
+    test('revalidates nested local references after edits, deletion and creation', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-refs-'));
+        const root = path.join(directory, 'api.yaml');
+        const reference = path.join(directory, 'pet.yaml');
+        const nested = path.join(directory, 'name.yaml');
+        await fs.writeFile(root, `openapi: 3.1.0
+info:
+  title: References API
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    Pet:
+      $ref: './pet.yaml'
+`);
+        await fs.writeFile(reference, "type: object\nproperties:\n  name:\n    $ref: './name.yaml'\n");
+        await fs.writeFile(nested, 'type: string\n');
+        textDocument = await vscode.workspace.openTextDocument(root);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        const frame = await waitForSwagger();
+        assert.match(await frame.locator('.info .title').innerText(), /References API/);
+
+        const referencedDocument = await vscode.workspace.openTextDocument(nested);
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(referencedDocument.uri, new vscode.Range(0, 0, referencedDocument.lineCount, 0), 'type: [\n');
+        assert.strictEqual(await vscode.workspace.applyEdit(edit), true);
+        await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
+        assert.ok(vscode.languages.getDiagnostics(referencedDocument.uri).some(item =>
+            item.source === 'OAS Local Preview'
+        ));
+
+        const fix = new vscode.WorkspaceEdit();
+        fix.replace(referencedDocument.uri, new vscode.Range(0, 0, referencedDocument.lineCount, 0), 'type: string\n');
+        assert.strictEqual(await vscode.workspace.applyEdit(fix), true);
+        await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 5000 });
+        await referencedDocument.save();
+
+        await fs.unlink(nested);
+        await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 8000 });
+        await fs.writeFile(nested, 'type: string\n');
+        await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 8000 });
     });
 });
