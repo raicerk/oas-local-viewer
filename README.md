@@ -82,8 +82,6 @@ paths:
   a referencias externas. Estas solicitudes dependen de la conectividad, CORS y
   las políticas del entorno. Revisa el destino y evita exponer credenciales o
   datos sensibles al probar una API.
-- Al reutilizar el panel para otro documento, su título puede conservar el
-  nombre anterior.
 
 ## Desarrollo
 
@@ -130,8 +128,8 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
 
 Las pruebas independientes cubren apertura sin editor, cambios sin guardar,
 errores YAML, selección de documento, cierre y reutilización del panel. Incluyen
-el caso en que el webview aún no está listo. Usan simulaciones de VS Code y
-Swagger UI.
+el caso en que el webview aún no está listo, mensajes fuera de orden y errores
+de entrega. Usan simulaciones de VS Code y Swagger UI.
 
 Las pruebas de integración abren un host real de VS Code y comprueban el ciclo
 del panel y el contenido y estilos renderizados por Swagger UI, incluyendo
@@ -143,13 +141,17 @@ También se han comprobado el ciclo del panel y el renderizado de Swagger UI con
 el VSIX instalado en un perfil aislado. Las pruebas no garantizan compatibilidad
 con todas las versiones ni sustituyen una validación de seguridad o de producción.
 
+### Carga fiable
+
+La vista espera a que el webview esté listo y envía el contenido más reciente.
+Al abrir otro documento reutiliza el panel y actualiza su título. Las
+actualizaciones y los errores de sintaxis llevan una revisión para descartar
+mensajes antiguos; si falla la entrega vigente, VS Code muestra un error.
+
 ## Pendientes para completar y mejorar
 
 Prioridades sugeridas, no funcionalidades ya implementadas:
 
-2. **Carga fiable:** la carga inicial ya espera la confirmación del webview.
-   Queda por revisar la ordenación de actualizaciones y actualizar el título
-   cuando cambia el documento.
 3. **Validación y compatibilidad:** diagnosticar OpenAPI inválido, definir y
    probar las versiones compatibles y decidir si se admite JSON explícitamente.
    Diseñar y probar la resolución segura de referencias locales y externas.

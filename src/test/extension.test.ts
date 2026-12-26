@@ -48,6 +48,11 @@ suite('OAS Local Preview', () => {
         await vscode.commands.executeCommand('oasPreview.open');
         const [reused] = await waitForTabs(1, true);
         assert.strictEqual(reused, original);
+        const deadline = Date.now() + 5000;
+        while (reused.label !== 'Swagger: second.yaml' && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.strictEqual(reused.label, 'Swagger: second.yaml');
 
         await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
         await waitForTabs(0);

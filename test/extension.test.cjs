@@ -11,6 +11,7 @@ const extensionSource = fs.readFileSync(extensionPath, 'utf8');
 function createHarness() {
     const panels = [];
     const warnings = [];
+    const errors = [];
     const subscriptions = [];
     let command;
     let onChange;
@@ -27,6 +28,7 @@ function createHarness() {
         window: {
             activeTextEditor: undefined,
             showWarningMessage: message => warnings.push(message),
+            showErrorMessage: message => errors.push(message),
             createWebviewPanel: (_type, title, _column, options) => {
                 const panel = {
                     title,
@@ -75,6 +77,7 @@ function createHarness() {
     return {
         panels,
         warnings,
+        errors,
         setEditor: document => { vscode.window.activeTextEditor = document ? { document } : undefined; },
         open: () => command(),
         change: document => onChange({ document })
@@ -167,6 +170,7 @@ test('reutiliza el panel y solo sigue el documento seleccionado', () => {
     h.open();
     assert.equal(h.panels.length, 1);
     assert.equal(panel.revealCount, 1);
+    assert.equal(panel.title, 'Swagger: second.yaml');
     assert.equal(view.specs.at(-1).info.title, 'Segundo');
 
     const count = view.specs.length;
@@ -194,6 +198,7 @@ test('deja de actualizar un panel cerrado y crea otro al reabrir', () => {
     const reopened = h.panels[1];
     startWebview(closed);
     assert.equal(closed.messages.length, count);
+    closed.dispose();
     const view = startWebview(reopened);
     assert.notEqual(reopened, closed);
     assert.equal(view.specs[0].info.title, 'Nuevo');
@@ -210,6 +215,7 @@ test('espera al webview y envía el documento más reciente', () => {
     h.change(first);
     h.setEditor(second);
     h.open();
+    assert.equal(panel.title, 'Swagger: second.yaml');
     second.setText('info:\n  title: Más reciente');
     h.change(second);
     assert.equal(panel.messages.length, 0);
@@ -217,4 +223,69 @@ test('espera al webview y envía el documento más reciente', () => {
     const view = startWebview(panel);
     assert.equal(view.specs.length, 1);
     assert.equal(view.specs[0].info.title, 'Más reciente');
+});
+
+test('ignora actualizaciones y errores antiguos entregados fuera de orden', () => {
+    const h = createHarness();
+    const doc = document('api.yaml', 'info:\n  title: Inicial');
+    h.setEditor(doc);
+    h.open();
+    const [panel] = h.panels;
+    const view = startWebview(panel);
+
+    doc.setText('info: [');
+    h.change(doc);
+    doc.setText('info:\n  title: Reciente');
+    h.change(doc);
+
+    panel.onMessage({ data: panel.messages[1] });
+    panel.onMessage({ data: panel.messages[0] });
+    assert.equal(view.banner.style.display, 'none');
+    assert.equal(view.specs.at(-1).info.title, 'Reciente');
+
+    doc.setText('info: [');
+    h.change(doc);
+    panel.onMessage({ data: panel.messages[2] });
+    assert.equal(view.banner.style.display, 'block');
+
+    const reloaded = startWebview(panel);
+    panel.onMessage({ data: panel.messages[0] });
+    assert.equal(reloaded.banner.style.display, 'block');
+    assert.equal(reloaded.specs.length, 0);
+});
+
+test('notifica los errores de entrega de la actualización vigente', async () => {
+    for (const result of [
+        () => Promise.resolve(false),
+        () => Promise.reject(new Error('falló el envío')),
+        () => { throw new Error('falló el envío'); }
+    ]) {
+        const h = createHarness();
+        h.setEditor(document('api.yaml', 'info:\n  title: API'));
+        h.open();
+        const [panel] = h.panels;
+        panel.webview.postMessage = result;
+        startWebview(panel);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(h.errors.length, 1);
+        assert.match(h.errors[0], /No se pudo actualizar la vista previa/);
+    }
+});
+
+test('no notifica errores de entrega de actualizaciones reemplazadas', async () => {
+    const h = createHarness();
+    const doc = document('api.yaml', 'info:\n  title: Primero');
+    h.setEditor(doc);
+    h.open();
+    const [panel] = h.panels;
+    let rejectOld;
+    panel.webview.postMessage = () => new Promise((_resolve, reject) => { rejectOld = reject; });
+    startWebview(panel);
+
+    panel.webview.postMessage = () => Promise.resolve(true);
+    doc.setText('info:\n  title: Segundo');
+    h.change(doc);
+    rejectOld(new Error('falló el envío anterior'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.errors, []);
 });

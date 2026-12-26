@@ -9,6 +9,41 @@ export function activate(context: vscode.ExtensionContext) {
     let currentPanel: vscode.WebviewPanel | undefined = undefined;
     let activeDoc: vscode.TextDocument | undefined = undefined;
     let webviewReady = false;
+    let revision = 0;
+
+    function sendSpecToWebview(panel: vscode.WebviewPanel, yamlContent: string) {
+        const currentRevision = ++revision;
+        let message: { type: 'updateSpec'; spec: unknown; revision: number }
+            | { type: 'yamlError'; message: string; revision: number };
+
+        try {
+            message = { type: 'updateSpec', spec: yaml.load(yamlContent), revision: currentRevision };
+        } catch (error: unknown) {
+            message = {
+                type: 'yamlError',
+                message: error instanceof Error ? error.message : String(error),
+                revision: currentRevision
+            };
+        }
+
+        const reportFailure = (error?: unknown) => {
+            if (currentPanel === panel && revision === currentRevision) {
+                const detail = error instanceof Error ? error.message : error === undefined ? '' : String(error);
+                void vscode.window.showErrorMessage(
+                    `No se pudo actualizar la vista previa de OpenAPI${detail ? `: ${detail}` : '.'}`
+                );
+            }
+        };
+        try {
+            void panel.webview.postMessage(message).then(delivered => {
+                if (!delivered) {
+                    reportFailure();
+                }
+            }, reportFailure);
+        } catch (error: unknown) {
+            reportFailure(error);
+        }
+    }
 
     const disposable = vscode.commands.registerCommand('oasPreview.open', () => {
         const editor = vscode.window.activeTextEditor;
@@ -20,6 +55,7 @@ export function activate(context: vscode.ExtensionContext) {
         activeDoc = editor.document;
 
         if (currentPanel) {
+            currentPanel.title = `Swagger: ${path.basename(editor.document.fileName)}`;
             currentPanel.reveal(vscode.ViewColumn.Beside);
             if (webviewReady) {
                 sendSpecToWebview(currentPanel, activeDoc.getText());
@@ -59,8 +95,11 @@ export function activate(context: vscode.ExtensionContext) {
             );
 
             panel.onDidDispose(() => {
-                currentPanel = undefined;
-                webviewReady = false;
+                if (currentPanel === panel) {
+                    currentPanel = undefined;
+                    activeDoc = undefined;
+                    webviewReady = false;
+                }
             }, null, context.subscriptions);
         }
     });
@@ -73,16 +112,6 @@ export function activate(context: vscode.ExtensionContext) {
     });
 
     context.subscriptions.push(disposable, changeSubscription);
-}
-
-function sendSpecToWebview(panel: vscode.WebviewPanel, yamlContent: string) {
-    try {
-        const spec = yaml.load(yamlContent);
-        panel.webview.postMessage({ type: 'updateSpec', spec });
-    } catch (err: any) {
-        // Si hay un error de sintaxis YAML mientras escribes, lo notificamos suavemente en el panel
-        panel.webview.postMessage({ type: 'yamlError', message: err.message });
-    }
 }
 
 function getWebviewContent(
@@ -121,10 +150,16 @@ function getWebviewContent(
     <script src="${bundleJsUri}"></script>
     <script>
         let ui = null;
+        let lastRevision = 0;
         const errorBanner = document.getElementById('error-banner');
 
         window.addEventListener('message', event => {
             const message = event.data;
+            if (!message || (message.type !== 'updateSpec' && message.type !== 'yamlError') ||
+                !Number.isSafeInteger(message.revision) || message.revision <= lastRevision) {
+                return;
+            }
+            lastRevision = message.revision;
 
             if (message.type === 'updateSpec' && message.spec) {
                 errorBanner.style.display = 'none';

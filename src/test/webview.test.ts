@@ -109,5 +109,12 @@ paths:
         await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
         await vscode.commands.executeCommand('oasPreview.open');
         await frame.waitForFunction(title => document.querySelector('.info .title')?.textContent?.includes(title), 'Second API', { timeout: 5000 });
+        await frame.evaluate(() => {
+            window.dispatchEvent(new MessageEvent('message', {
+                data: { type: 'yamlError', message: 'error anterior', revision: 1 }
+            }));
+        });
+        assert.strictEqual(await frame.locator('#error-banner').isVisible(), false);
+        assert.match(await frame.locator('.info .title').innerText(), /Second API/);
     });
 });
