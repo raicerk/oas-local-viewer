@@ -135,9 +135,10 @@ se muestran de la misma forma.
 La columna **Archivo** identifica el documento o la referencia donde se detectó
 el problema. Las líneas se muestran desde 1; `—` indica que el analizador no
 proporcionó una ubicación o un código. Los códigos de validación son los que
-proporciona Redocly. Cuando hay errores, Swagger se oculta para no presentar
-una versión anterior como si fuera la actual; las advertencias no impiden
-mostrar la especificación.
+proporciona Redocly. La tabla crece con todos los problemas, sin barras de
+desplazamiento propias; los textos largos se ajustan al ancho disponible. Cuando
+hay errores, Swagger se oculta para no presentar una versión anterior como si
+fuera la actual; con solo advertencias, se muestra debajo de la tabla.
 
 ### Solución de problemas
 
@@ -269,6 +270,7 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
 - `.github/workflows/ci.yml`: pruebas en Windows y empaquetado automatizados.
 - `.github/scripts/release-version.cjs`: cálculo de la siguiente versión.
 - `.husky/pre-push`: comprobaciones locales antes de enviar cambios.
+- `AGENTS.md`: instrucciones de contribución para agentes de código.
 - `LICENSE`: licencia MIT del proyecto.
 
 Para actualizar la presentación, sustituye las capturas de `images/` por
@@ -364,7 +366,10 @@ retornos simulados y el intercambio PKCE con Swagger UI y un servidor simulado;
 no se abre un navegador externo ni se prueba un proveedor real.
 También se comprueban el límite de lectura de referencias y el foco del teclado
 cuando aparece un error y la tabla de diagnósticos, incluidos múltiples
-problemas y advertencias. Se ejecuta axe-core con reglas WCAG 2 A/AA y 2.1 A/AA
+problemas y advertencias. Se comprueba que la tabla crezca sin recortar contenido
+ni crear desplazamiento interno, incluso con textos largos y anchos reducidos,
+y que Swagger permanezca debajo de las advertencias. Se ejecuta axe-core con
+reglas WCAG 2 A/AA y 2.1 A/AA
 en la vista, una operación expandida, el diálogo de autorización y con colores
 forzados emulados; esto no sustituye pruebas con lector de pantalla ni alto
 contraste en los sistemas objetivo.

@@ -387,9 +387,6 @@ function getWebviewContent(
             background: #fff;
             color: #263648;
             font: 14px/1.4 Arial, sans-serif;
-            position: sticky;
-            top: 0;
-            z-index: 9999;
         }
         #error-banner:focus, #validation-status:focus { outline: 2px solid #005fb8; outline-offset: -2px; }
         .issues-heading {
@@ -403,16 +400,21 @@ function getWebviewContent(
         }
         .issues-heading h2 { margin: 0; font-size: 16px; }
         #issue-summary { font-weight: bold; }
-        .issues-scroll { max-height: 240px; overflow: auto; }
-        .issues-table { border-collapse: collapse; width: 100%; }
+        .issues-table { border-collapse: collapse; table-layout: fixed; width: 100%; }
         .issues-table th, .issues-table td {
-            padding: 8px 12px;
+            box-sizing: border-box;
+            padding: 8px 4px;
             border-bottom: 1px solid #dce3eb;
             text-align: left;
             vertical-align: top;
+            overflow-wrap: anywhere;
         }
         .issues-table th { background: #f4f7fa; }
-        .issues-table td { overflow-wrap: anywhere; }
+        .issues-table th:nth-child(1) { width: 14%; }
+        .issues-table th:nth-child(2) { width: 18%; }
+        .issues-table th:nth-child(3) { width: 10%; }
+        .issues-table th:nth-child(4) { width: 16%; }
+        .issues-table th:nth-child(5) { width: 42%; }
         .issue-error { color: #a71925; font-weight: bold; }
         .issue-warn { color: #795300; font-weight: bold; }
         .issue-error::before, .issue-warn::before { content: '● '; }
@@ -430,15 +432,13 @@ function getWebviewContent(
             <h2>Problemas de OpenAPI</h2>
             <span id="issue-summary"></span>
         </div>
-        <div class="issues-scroll">
-            <table class="issues-table" aria-label="Lista de problemas de OpenAPI">
-                <thead><tr>
-                    <th scope="col">Gravedad</th><th scope="col">Archivo</th><th scope="col">Línea</th>
-                    <th scope="col">Código</th><th scope="col">Mensaje</th>
-                </tr></thead>
-                <tbody id="issue-rows"></tbody>
-            </table>
-        </div>
+        <table class="issues-table" aria-label="Lista de problemas de OpenAPI">
+            <thead><tr>
+                <th scope="col">Gravedad</th><th scope="col">Archivo</th><th scope="col">Línea</th>
+                <th scope="col">Código</th><th scope="col">Mensaje</th>
+            </tr></thead>
+            <tbody id="issue-rows"></tbody>
+        </table>
         <p id="preview-unavailable">La vista de Swagger no está disponible hasta corregir los errores.</p>
     </section>
     <div id="validation-status" role="status" aria-live="polite" tabindex="-1">Validando OpenAPI...</div>

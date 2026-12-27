@@ -165,6 +165,81 @@ suite('Swagger UI webview', () => {
         assert.strictEqual(await frame.locator('#swagger-ui').isVisible(), true);
     });
 
+    test('expands diagnostics without internal scrolling or clipping at narrow widths', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-layout-'));
+        const file = path.join(directory, 'api.json');
+        const spec = { openapi: '3.0.3', info: { title: 'Layout API', version: '1.0.0' }, paths: {} };
+        await fs.writeFile(file, JSON.stringify(spec));
+        textDocument = await vscode.workspace.openTextDocument(file);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        const frame = await waitForSwagger();
+        const issues = Array.from({ length: 8 }, (_, index) => ({
+            severity: 'warn', file: `schemas/${'f'.repeat(80)}-${index}.yaml`, line: index + 1,
+            code: `rule-${'c'.repeat(60)}`, message: `Advertencia ${index}: ${'m'.repeat(120)}`
+        }));
+        await frame.evaluate(({ value, diagnostics }) => window.postMessage({
+            type: 'updateSpec', revision: 100000, documentGeneration: 1, spec: value, issues: diagnostics
+        }, '*'), { value: spec, diagnostics: issues });
+        await frame.getByText('8 advertencias', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+        assert.strictEqual(await frame.locator('#issue-rows tr').count(), issues.length);
+        assert.strictEqual(await frame.locator('#swagger-ui').isVisible(), true);
+
+        for (const width of [680, 320, 240]) {
+            const layout = await frame.evaluate(value => {
+                document.body.style.width = `${value}px`;
+                window.scrollTo(0, 0);
+                const banner = document.querySelector<HTMLElement>('#error-banner')!;
+                const table = banner.querySelector<HTMLTableElement>('table')!;
+                const swagger = document.querySelector<HTMLElement>('#swagger-ui')!;
+                const elements = [banner, ...banner.querySelectorAll<HTMLElement>('*')];
+                const overflowing = elements.filter(element => element.scrollWidth > element.clientWidth + 1)
+                    .map(element => `${element.tagName}.${element.className}`);
+                const overflowingVertically = elements.filter(element => element.scrollHeight > element.clientHeight + 1)
+                    .map(element => `${element.tagName}.${element.className}`);
+                const constrained = elements.filter(element => {
+                    const style = getComputedStyle(element);
+                    return style.overflowX !== 'visible' || style.overflowY !== 'visible';
+                }).map(element => `${element.tagName}.${element.className}`);
+                const bannerRect = banner.getBoundingClientRect();
+                const tableRect = table.getBoundingClientRect();
+                const swaggerRect = swagger.getBoundingClientRect();
+                return {
+                    overflowing, overflowingVertically, constrained, tableHeight: tableRect.height,
+                    tableBottom: tableRect.bottom, bannerBottom: bannerRect.bottom, swaggerTop: swaggerRect.top
+                };
+            }, width);
+            assert.deepStrictEqual(layout.overflowing, [], `Horizontal overflow at ${width}px`);
+            assert.deepStrictEqual(layout.overflowingVertically, [], `Vertical overflow at ${width}px`);
+            assert.deepStrictEqual(layout.constrained, [], `Clipped or scrollable diagnostics at ${width}px`);
+            assert.ok(layout.tableHeight > 240, `Expected a tall table at ${width}px`);
+            assert.ok(layout.tableBottom <= layout.bannerBottom, `Table clipped at ${width}px`);
+            assert.ok(layout.bannerBottom <= layout.swaggerTop, `Swagger overlaps diagnostics at ${width}px`);
+        }
+
+        const scroll = await frame.evaluate(() => {
+            const banner = document.querySelector<HTMLElement>('#error-banner')!;
+            const before = banner.getBoundingClientRect().top;
+            window.scrollTo(0, 200);
+            return { distance: window.scrollY, moved: before - banner.getBoundingClientRect().top };
+        });
+        assert.ok(scroll.distance >= 100, 'The webview must scroll to reach the remaining content');
+        assert.ok(Math.abs(scroll.distance - scroll.moved) <= 1, 'The diagnostics must scroll with the document');
+        await frame.locator('#swagger-ui .info .title').scrollIntoViewIfNeeded();
+
+        await frame.evaluate(await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8'));
+        const violations = await frame.evaluate(async () => {
+            const result = await window.axe.run(document, {
+                runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] }
+            });
+            return result.violations.map(violation => violation.id);
+        });
+        assert.deepStrictEqual(violations, []);
+    });
+
     test('renders referenced OpenAPI 3.1 response schemas', async () => {
         const port = process.env.OAS_TEST_DEBUG_PORT;
         assert.ok(port);
