@@ -1,5 +1,9 @@
 # Cambios
 
+## 0.3.0
+
+- feat: ajustes para changelog automatico
+
 ## 0.2.0
 
 - Los scripts de compilación y versionado y sus pruebas usan TypeScript.
