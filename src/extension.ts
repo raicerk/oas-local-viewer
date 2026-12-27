@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import * as fs from 'fs/promises';
 import { randomBytes } from 'crypto';
+import { createOAuthBridge } from './oauth';
 import type { ValidationIssue } from './openapi.mjs' with { 'resolution-mode': 'import' };
 
 // Obtiene la ruta real en disco de los assets de swagger-ui-dist
@@ -20,6 +20,10 @@ export function activate(context: vscode.ExtensionContext) {
     const approvals = new Map<string, Promise<boolean>>();
     const remoteCache = new Map<string, { body: string; finalUrl: string }>();
     const diagnostics = vscode.languages.createDiagnosticCollection('oas-local-preview');
+    const oauth = createOAuthBridge(
+        context,
+        (panel, generation) => currentPanel === panel && documentGeneration === generation
+    );
 
     function sendMessage(
         panel: vscode.WebviewPanel,
@@ -80,15 +84,15 @@ export function activate(context: vscode.ExtensionContext) {
         }
     }
 
-    function approveOrigin(origin: string): Promise<boolean> {
-        let approval = approvals.get(origin);
+    function approveReference(url: string): Promise<boolean> {
+        let approval = approvals.get(url);
         if (!approval) {
             approval = Promise.resolve(vscode.window.showWarningMessage(
-                `La especificación solicita acceder a ${origin}. El servidor recibirá la ruta y los parámetros de las referencias. Permitir durante esta vista previa?`,
+                `La especificación solicita acceder a ${url}. El servidor recibirá esta ruta y sus parámetros. ¿Permitir esta URL durante esta vista previa?`,
                 { modal: true },
                 'Permitir'
             )).then(choice => choice === 'Permitir');
-            approvals.set(origin, approval);
+            approvals.set(url, approval);
         }
         return approval;
     }
@@ -160,16 +164,16 @@ export function activate(context: vscode.ExtensionContext) {
                         workspaceRoots: roots,
                         trusted: vscode.workspace.isTrusted,
                         signal: controller.signal,
-                        readLocal: async (requested, canonical) => {
+                        readOpenDocument: async (requested, canonical) => {
                             const openDocument = vscode.workspace.textDocuments.find(candidate =>
                                 candidate.uri.scheme === 'file' &&
                                 (sameFile(candidate.uri.fsPath, requested) || sameFile(candidate.uri.fsPath, canonical))
                             );
-                            return openDocument ? openDocument.getText() : fs.readFile(canonical, 'utf8');
+                            return openDocument?.getText();
                         },
-                        approveOrigin: async origin => {
+                        approveReference: async url => {
                             controller.signal.throwIfAborted();
-                            return approveOrigin(origin);
+                            return approveReference(url);
                         },
                         remoteCache
                     });
@@ -219,6 +223,7 @@ export function activate(context: vscode.ExtensionContext) {
         diagnostics.clear();
         approvals.clear();
         remoteCache.clear();
+        oauth.cancel('Se canceló la autorización porque se volvió a abrir la vista previa.');
         if (activeDoc?.uri.toString() !== editor.document.uri.toString()) {
             documentGeneration++;
         }
@@ -256,6 +261,11 @@ export function activate(context: vscode.ExtensionContext) {
                 if (message?.type === 'ready' && currentPanel === panel && activeDoc) {
                     webviewReady = true;
                     scheduleValidation(panel, activeDoc, true);
+                } else if (message?.type === 'oauthStart' && currentPanel === panel && webviewReady &&
+                    message.documentGeneration === documentGeneration &&
+                    typeof message.requestId === 'string' && /^\d{1,20}$/.test(message.requestId) &&
+                    typeof message.authorizationUrl === 'string') {
+                    void oauth.start(panel, documentGeneration, message.requestId, message.authorizationUrl);
                 }
             }, null, context.subscriptions);
 
@@ -268,6 +278,7 @@ export function activate(context: vscode.ExtensionContext) {
             panel.onDidDispose(() => {
                 if (currentPanel === panel) {
                     currentPanel = undefined;
+                    oauth.cancel();
                     activeDoc = undefined;
                     webviewReady = false;
                     validation?.abort();
@@ -288,11 +299,12 @@ export function activate(context: vscode.ExtensionContext) {
             (event.document.uri.toString() === activeDoc.uri.toString() ||
                 (event.document.uri.scheme === 'file' &&
                     [...localFiles].some(file => sameFile(file, event.document.uri.fsPath))))) {
+            oauth.cancel('Se canceló la autorización porque cambió la especificación.');
             scheduleValidation(currentPanel, activeDoc, false);
         }
     });
 
-    context.subscriptions.push(disposable, changeSubscription, diagnostics);
+    context.subscriptions.push(disposable, changeSubscription, diagnostics, oauth);
 }
 
 function getWebviewContent(
@@ -305,12 +317,31 @@ function getWebviewContent(
 <html lang="es">
 <head>
     <meta charset="UTF-8">
+    <title>Vista previa de OpenAPI</title>
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource} 'nonce-${nonce}'; img-src ${webview.cspSource} data: https:; connect-src *;">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" type="text/css" href="${cssUri}">
     <style>
         /* Fondo claro para que el texto oscuro por defecto de Swagger UI sea siempre legible */
         body { margin: 0; padding: 0; background-color: #fafafa; color: #3b4151; }
+        .swagger-ui .info .title small pre,
+        .swagger-ui .opblock.opblock-get .opblock-summary-method,
+        .swagger-ui .opblock.opblock-post .opblock-summary-method,
+        .swagger-ui .opblock.opblock-put .opblock-summary-method,
+        .swagger-ui .opblock.opblock-delete .opblock-summary-method,
+        .swagger-ui .opblock.opblock-patch .opblock-summary-method,
+        .swagger-ui .opblock.opblock-deprecated .opblock-summary-method {
+            color: #080a0b;
+            text-shadow: none;
+        }
+        .swagger-ui .opblock.opblock-deprecated { opacity: 1; }
+        .swagger-ui .btn.authorize,
+        .swagger-ui .scheme-container .btn.authorize {
+            color: #176d43;
+            border-color: #176d43;
+        }
+        .swagger-ui .btn.authorize svg,
+        .swagger-ui .scheme-container .btn.authorize svg { color: #176d43; }
         #error-banner {
             display: none;
             background: #ffeef0;
@@ -326,7 +357,7 @@ function getWebviewContent(
     </style>
 </head>
 <body>
-    <div id="error-banner" role="alert" aria-live="assertive"></div>
+    <div id="error-banner" role="alert" aria-live="assertive" tabindex="-1"></div>
     <div id="swagger-ui"></div>
 
     <script src="${bundleJsUri}"></script>
@@ -334,11 +365,26 @@ function getWebviewContent(
         let ui = null;
         let currentDocumentGeneration = null;
         let lastRevision = 0;
+        let oauthRequestCounter = 0;
+        let pendingOAuth = null;
+        const vscode = acquireVsCodeApi();
         const errorBanner = document.getElementById('error-banner');
         const swaggerContainer = document.getElementById('swagger-ui');
 
         window.addEventListener('message', event => {
             const message = event.data;
+            if (message && (message.type === 'oauthResult' || message.type === 'oauthError')) {
+                if (!pendingOAuth || pendingOAuth.requestId !== message.requestId) return;
+                const pending = pendingOAuth;
+                pendingOAuth = null;
+                if (message.type === 'oauthError') {
+                    pending.data.errCb({ authId: pending.data.auth.name, source: 'auth', level: 'error', message: message.message });
+                } else {
+                    pending.data.auth.code = message.code;
+                    pending.data.callback({ auth: pending.data.auth, redirectUrl: message.redirectUri });
+                }
+                return;
+            }
             if (!message || (message.type !== 'updateSpec' && message.type !== 'validationError') ||
                 !Number.isSafeInteger(message.revision) || message.revision <= lastRevision) {
                 return;
@@ -349,16 +395,58 @@ function getWebviewContent(
                 errorBanner.style.display = 'none';
                 swaggerContainer.style.display = '';
                 if (!ui || currentDocumentGeneration !== message.documentGeneration) {
+                    pendingOAuth = null;
                     ui = SwaggerUIBundle({
                         spec: message.spec,
                         dom_id: '#swagger-ui',
                         deepLinking: false,
                         persistAuthorization: false,
+                        oauth2RedirectUrl: 'https://oauth.invalid/callback',
                         presets: [
                             SwaggerUIBundle.presets.apis
+                        ],
+                        plugins: [
+                            () => ({
+                                statePlugins: {
+                                    auth: {
+                                        wrapActions: {
+                                            authPopup: () => (url, data) => {
+                                                const requestId = String(++oauthRequestCounter);
+                                                pendingOAuth = { requestId, data };
+                                                vscode.postMessage({
+                                                    type: 'oauthStart', requestId, authorizationUrl: url,
+                                                    documentGeneration: currentDocumentGeneration
+                                                });
+                                            }
+                                        }
+                                    }
+                                },
+                                wrapComponents: {
+                                    CloseIcon: (Original, system) => props => system.React.createElement(Original, {
+                                        ...props, 'aria-hidden': false, role: 'img', 'aria-label': 'Close'
+                                    }),
+                                    Button: (Original, system) => props => system.React.createElement(
+                                        Original,
+                                        props['aria-label'] === 'Apply credentials'
+                                            ? { ...props, 'aria-label': 'Authorize: apply credentials' }
+                                            : props
+                                    )
+                                },
+                                afterLoad() {
+                                    const resolveSubtree = this.fn.resolveSubtree;
+                                    this.fn.resolveSubtree = (spec, path, options) => resolveSubtree(
+                                        spec,
+                                        path,
+                                        spec.openapi && /^3\\.1\\./.test(spec.openapi)
+                                            ? { ...options, baseDoc: 'https://oas-preview.invalid/openapi.json' }
+                                            : options
+                                    );
+                                }
+                            })
                         ]
                     });
                     currentDocumentGeneration = message.documentGeneration;
+                    ui.initOAuth({ usePkceWithAuthorizationCodeGrant: true });
                 } else {
                     // Actualiza la especificación sin perder el estado ni recargar toda la página
                     ui.specActions.updateJsonSpec(message.spec);
@@ -366,10 +454,14 @@ function getWebviewContent(
             } else if (message.type === 'validationError') {
                 errorBanner.textContent = message.message;
                 errorBanner.style.display = 'block';
+                const moveFocus = document.hasFocus() && swaggerContainer.contains(document.activeElement);
                 swaggerContainer.style.display = 'none';
+                if (moveFocus) {
+                    errorBanner.focus();
+                }
             }
         });
-        acquireVsCodeApi().postMessage({ type: 'ready' });
+        vscode.postMessage({ type: 'ready' });
     </script>
 </body>
 </html>`;

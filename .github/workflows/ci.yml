@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,13 +19,39 @@ jobs:
     env:
       OAS_TEST_VSCODE_VERSION: ${{ matrix.vscode }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm audit --omit=dev --audit-level=moderate
+      - run: npm audit --audit-level=moderate
       - name: Package VSIX
         run: npm run package:vsix -- --out "$env:RUNNER_TEMP\oas-local-preview-ci.vsix"
+      - name: Verify VSIX contents
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $env:RUNNER_TEMP 'oas-local-preview-ci.vsix'))
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+            $required = @(
+              'extension/package.json',
+              'extension/readme.md',
+              'extension/LICENSE.txt',
+              'extension/dist/extension.js',
+              'extension/dist/THIRD_PARTY_NOTICES.txt',
+              'extension/node_modules/swagger-ui-dist/swagger-ui-bundle.js',
+              'extension/node_modules/swagger-ui-dist/swagger-ui.css',
+              'extension/node_modules/swagger-ui-dist/LICENSE',
+              'extension/node_modules/swagger-ui-dist/NOTICE'
+            )
+            foreach ($item in $required) {
+              if ($entries -cnotcontains $item) { throw "Falta en el VSIX: $item" }
+            }
+            $unexpected = @($entries | Where-Object { $_ -match '^extension/(src|test|\.github)/' -or $_ -match '\.map$' })
+            if ($unexpected.Count -gt 0) { throw "Archivos inesperados en el VSIX: $($unexpected -join ', ')" }
+          } finally {
+            $archive.Dispose()
+          }

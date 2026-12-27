@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { test } = require('node:test');
+const { EventEmitter } = require('node:events');
 const vm = require('node:vm');
 
 const extensionPath = path.resolve(__dirname, '..', 'dist', 'extension.js');
@@ -15,12 +16,19 @@ test('incluye los avisos legales de los módulos compilados', () => {
     assert.match(notices, /js-yaml@/);
 });
 
-function createHarness(t) {
+function createHarness(t, platform = 'win32') {
     const panels = [];
     const warnings = [];
     const errors = [];
+    const externalUrls = [];
+    const browserLaunches = [];
+    const clipboard = [];
     let command;
     let onChange;
+    let uriHandler;
+    let warningResponse = () => undefined;
+    let informationResponse = () => 'Abrir navegador';
+    let browserExitCode = 0;
     const uri = filePath => ({
         scheme: 'file',
         fsPath: path.resolve(filePath),
@@ -28,7 +36,23 @@ function createHarness(t) {
     });
     const vscode = {
         ViewColumn: { Beside: 2 },
-        Uri: { file: uri },
+        UIKind: { Desktop: 1 },
+        Uri: {
+            file: uri,
+            parse: value => {
+                const parsed = new URL(value);
+                return {
+                    path: parsed.pathname, query: parsed.search.slice(1),
+                    toString: () => parsed.href
+                };
+            }
+        },
+        env: {
+            uriScheme: 'vscode',
+            uiKind: 1,
+            asExternalUri: async value => vscode.Uri.parse(`${value.toString()}?windowId%3D1`),
+            clipboard: { writeText: async value => { clipboard.push(value); } }
+        },
         Range: class { constructor(...args) { this.args = args; } },
         Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
         DiagnosticSeverity: { Error: 0, Warning: 1 },
@@ -44,8 +68,10 @@ function createHarness(t) {
         },
         window: {
             activeTextEditor: undefined,
-            showWarningMessage: message => { warnings.push(message); return Promise.resolve(undefined); },
+            showWarningMessage: message => { warnings.push(message); return Promise.resolve(warningResponse(message)); },
             showErrorMessage: message => { errors.push(message); return Promise.resolve(undefined); },
+            showInformationMessage: message => Promise.resolve(informationResponse(message)),
+            registerUriHandler: handler => { uriHandler = handler; return { dispose() {} }; },
             createWebviewPanel: (_type, title, _column, options) => {
                 const panel = {
                     title, options, messages: [], revealCount: 0, disposed: false,
@@ -81,18 +107,40 @@ function createHarness(t) {
         }
     };
     const realRequire = createRequire(extensionPath);
-    const testRequire = id => id === 'vscode' ? vscode : realRequire(id);
+    const testRequire = id => {
+        if (id === 'vscode') { return vscode; }
+        if (id === 'child_process') {
+            return {
+                spawn: (executable, args) => {
+                    browserLaunches.push({ executable, args });
+                    externalUrls.push(args[args.length - 1]);
+                    const child = new EventEmitter();
+                    queueMicrotask(() => child.emit('exit', browserExitCode, null));
+                    return child;
+                }
+            };
+        }
+        return realRequire(id);
+    };
     testRequire.resolve = realRequire.resolve.bind(realRequire);
     const module = { exports: {} };
     const wrapper = vm.runInThisContext(
-        `(function(require, module, exports) { ${extensionSource}\n})`,
+        `(function(require, module, exports, process) { ${extensionSource}\n})`,
         { filename: extensionPath }
     );
-    wrapper(testRequire, module, module.exports);
-    module.exports.activate({ subscriptions: [] });
+    const testProcess = Object.create(process);
+    Object.defineProperty(testProcess, 'platform', { value: platform });
+    testProcess.env = { ...process.env, SystemRoot: 'C:\\Windows' };
+    wrapper(testRequire, module, module.exports, testProcess);
+    module.exports.activate({ subscriptions: [], extension: { id: 'raicerk.oas-local-preview' } });
     t.after(() => panels.filter(panel => !panel.disposed).forEach(panel => panel.dispose()));
     return {
-        panels, warnings, errors,
+        panels, warnings, errors, externalUrls, browserLaunches, clipboard,
+        setWarningResponse: callback => { warningResponse = callback; },
+        setInformationResponse: callback => { informationResponse = callback; },
+        setBrowserExitCode: value => { browserExitCode = value; },
+        setRemoteName: value => { vscode.env.remoteName = value; },
+        receiveUri: value => uriHandler.handleUri(vscode.Uri.parse(value)),
         setEditor: document => { vscode.window.activeTextEditor = document ? { document } : undefined; },
         open: () => command(),
         change: document => onChange({ document })
@@ -120,16 +168,16 @@ function startWebview(panel) {
     const match = panel.webview.html.match(/<script nonce="[^"]+">\s*([\s\S]*?)<\/script>/);
     assert.ok(match);
     const banner = { style: {}, textContent: '' };
-    const container = { style: {} };
+    const container = { style: {}, contains: () => false };
     const specs = [];
-    const ui = { specActions: { updateJsonSpec: value => specs.push(value) } };
+    const ui = { specActions: { updateJsonSpec: value => specs.push(value) }, initOAuth() {} };
     function SwaggerUIBundle(options) {
         specs.push(options.spec);
         return ui;
     }
     SwaggerUIBundle.presets = { apis: {} };
     vm.runInNewContext(match[1], {
-        document: { getElementById: id => id === 'error-banner' ? banner : container },
+        document: { getElementById: id => id === 'error-banner' ? banner : container, hasFocus: () => false },
         window: { addEventListener: (_event, handler) => { panel.onMessage = handler; } },
         acquireVsCodeApi: () => ({ postMessage: message => panel.onDidReceiveMessage(message) }),
         SwaggerUIBundle
@@ -152,6 +200,148 @@ test('advierte cuando no hay editor activo', t => {
     h.open();
     assert.equal(h.panels.length, 0);
     assert.match(h.warnings[0], /Abre un archivo YAML/);
+});
+
+test('OAuth2 valida el retorno y solo entrega un código al intento autorizado', async t => {
+    const h = createHarness(t);
+    h.setEditor(document('oauth.yaml', spec('OAuth')));
+    h.open();
+    const [panel] = h.panels;
+    startWebview(panel);
+    await waitFor(() => panel.messages.some(message => message.type === 'updateSpec'));
+    let dialogs = 0;
+    h.setInformationResponse(() => ++dialogs === 1 ? 'Copiar URL' : 'Abrir navegador');
+    panel.onDidReceiveMessage({
+        type: 'oauthStart', requestId: '1', documentGeneration: 1,
+        authorizationUrl: `https://auth.example.test/authorize?response_type=code&state=old&code_challenge_method=S256&code_challenge=${'A'.repeat(43)}`
+    });
+    await waitFor(() => h.externalUrls.length === 1);
+    assert.equal(path.basename(h.browserLaunches[0].executable).toLowerCase(), 'rundll32.exe');
+    assert.equal(h.browserLaunches[0].args[0], 'url.dll,FileProtocolHandler');
+    const authorization = new URL(h.externalUrls[0]);
+    const redirect = authorization.searchParams.get('redirect_uri');
+    const state = authorization.searchParams.get('state');
+    assert.equal(redirect, 'vscode://raicerk.oas-local-preview/oauth2/callback?windowId%3D1');
+    assert.deepEqual(h.clipboard, [redirect]);
+    assert.ok(state && state !== 'old' && state.length >= 32);
+    h.receiveUri(`${redirect}&state=incorrect&code=synthetic-code`);
+    h.receiveUri(`${redirect}&state=${state}&state=${state}&code=synthetic-code`);
+    assert.equal(panel.messages.filter(message => message.type === 'oauthResult').length, 0);
+    assert.equal(h.warnings.length, 2);
+    h.receiveUri(`${redirect}&state=${state}&code=synthetic-code`);
+    await waitFor(() => panel.messages.some(message => message.type === 'oauthResult'));
+    const result = panel.messages.find(message => message.type === 'oauthResult');
+    assert.equal(result.code, 'synthetic-code');
+    assert.equal(result.redirectUri, redirect);
+    assert.equal(result.requestId, '1');
+    h.receiveUri(`${redirect}&state=${state}&code=replayed`);
+    assert.equal(panel.messages.filter(message => message.type === 'oauthResult').length, 1);
+});
+
+test('OAuth2 rechaza flujos inseguros y cancela el intento al cambiar de documento', async t => {
+    const h = createHarness(t);
+    h.setEditor(document('first-oauth.yaml', spec('OAuth')));
+    h.open();
+    const [panel] = h.panels;
+    startWebview(panel);
+    await waitFor(() => panel.messages.some(message => message.type === 'updateSpec'));
+    panel.onDidReceiveMessage({
+        type: 'oauthStart', requestId: '1', documentGeneration: 1,
+        authorizationUrl: 'http://auth.example.test/authorize?response_type=code'
+    });
+    await waitFor(() => panel.messages.some(message => message.type === 'oauthError'));
+    assert.equal(h.externalUrls.length, 0);
+    panel.onDidReceiveMessage({
+        type: 'oauthStart', requestId: '2', documentGeneration: 1,
+        authorizationUrl: `https://auth.example.test/authorize?response_type=code&code_challenge_method=S256&code_challenge=${'A'.repeat(43)}`
+    });
+    await waitFor(() => h.externalUrls.length === 1);
+    const authorization = new URL(h.externalUrls[0]);
+    const redirect = authorization.searchParams.get('redirect_uri');
+    const state = authorization.searchParams.get('state');
+    h.setEditor(document('second-oauth.yaml', spec('Other')));
+    h.open();
+    h.receiveUri(`${redirect}&state=${state}&code=synthetic-code`);
+    assert.equal(panel.messages.filter(message => message.type === 'oauthResult').length, 0);
+    assert.ok(panel.messages.some(message => message.type === 'oauthError' && message.requestId === '2'));
+});
+
+test('OAuth2 informa una cancelación o un error del proveedor sin enviar un código', async t => {
+    const h = createHarness(t);
+    h.setEditor(document('oauth-errors.yaml', spec('OAuth')));
+    h.open();
+    const [panel] = h.panels;
+    startWebview(panel);
+    await waitFor(() => panel.messages.some(message => message.type === 'updateSpec'));
+    const authorizationUrl = `https://auth.example.test/authorize?response_type=code&code_challenge_method=S256&code_challenge=${'A'.repeat(43)}`;
+    h.setInformationResponse(() => undefined);
+    panel.onDidReceiveMessage({ type: 'oauthStart', requestId: '1', documentGeneration: 1, authorizationUrl });
+    await waitFor(() => panel.messages.some(message => message.type === 'oauthError' && message.requestId === '1'));
+    assert.equal(h.externalUrls.length, 0);
+    h.setInformationResponse(() => 'Abrir navegador');
+    panel.onDidReceiveMessage({ type: 'oauthStart', requestId: '2', documentGeneration: 1, authorizationUrl });
+    await waitFor(() => h.externalUrls.length === 1);
+    const authorization = new URL(h.externalUrls[0]);
+    const redirect = authorization.searchParams.get('redirect_uri');
+    const state = authorization.searchParams.get('state');
+    h.receiveUri(`${redirect}&state=${state}&error=access_denied`);
+    await waitFor(() => panel.messages.some(message => message.type === 'oauthError' && message.requestId === '2'));
+    assert.match(panel.messages.find(message => message.type === 'oauthError' && message.requestId === '2').message, /access_denied/);
+    h.receiveUri(`${redirect}&state=${state}&code=synthetic-code`);
+    assert.equal(panel.messages.filter(message => message.type === 'oauthResult').length, 0);
+});
+
+test('OAuth2 abre la URL exacta en macOS e informa fallos y entornos remotos', async t => {
+    const h = createHarness(t, 'darwin');
+    h.setEditor(document('oauth-mac.yaml', spec('OAuth')));
+    h.open();
+    const [panel] = h.panels;
+    startWebview(panel);
+    await waitFor(() => panel.messages.some(message => message.type === 'updateSpec'));
+    const authorizationUrl = `https://auth.example.test/authorize?response_type=code&code_challenge_method=S256&code_challenge=${'A'.repeat(43)}`;
+    h.setBrowserExitCode(1);
+    panel.onDidReceiveMessage({ type: 'oauthStart', requestId: '1', documentGeneration: 1, authorizationUrl });
+    await waitFor(() => panel.messages.some(message => message.type === 'oauthError' && message.requestId === '1'));
+    assert.equal(h.browserLaunches[0].executable, '/usr/bin/open');
+    assert.equal(new URL(h.externalUrls[0]).searchParams.get('redirect_uri'),
+        'vscode://raicerk.oas-local-preview/oauth2/callback?windowId%3D1');
+    h.setRemoteName('ssh-remote');
+    panel.onDidReceiveMessage({ type: 'oauthStart', requestId: '2', documentGeneration: 1, authorizationUrl });
+    await waitFor(() => panel.messages.some(message => message.type === 'oauthError' && message.requestId === '2'));
+    assert.match(panel.messages.find(message => message.type === 'oauthError' && message.requestId === '2').message, /escritorio local/);
+    assert.equal(h.browserLaunches.length, 1);
+});
+
+test('solicita permiso por cada URL completa, incluso del mismo dominio', async t => {
+    const originalFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async input => {
+        calls.push(String(input));
+        return new Response('type: string\n');
+    };
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const h = createHarness(t);
+    h.setWarningResponse(message => message.includes('/allowed.yaml?version=1') ? 'Permitir' : undefined);
+    const doc = document('api.yaml', `openapi: 3.1.0
+info:
+  title: API
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    Allowed:
+      $ref: 'https://example.test/allowed.yaml?version=1'
+    Denied:
+      $ref: 'https://example.test/denied.yaml?version=2'
+`);
+    h.setEditor(doc);
+    h.open();
+    const view = startWebview(h.panels[0]);
+    await waitFor(() => view.banner.style.display === 'block');
+    assert.ok(h.warnings.some(message => message.includes('https://example.test/allowed.yaml?version=1')));
+    assert.ok(h.warnings.some(message => message.includes('https://example.test/denied.yaml?version=2')));
+    assert.deepEqual(calls, ['https://example.test/allowed.yaml?version=1']);
+    assert.match(view.banner.textContent, /no autorizado/);
 });
 
 test('limita el documento grande sin leerlo y se recupera al reducirlo', async t => {
@@ -184,7 +374,7 @@ test('protege el script y anuncia errores de forma accesible', t => {
     assert.ok(scriptPolicy);
     assert.ok(scriptPolicy[1].includes(`'nonce-${nonce[1]}'`));
     assert.doesNotMatch(scriptPolicy[1], /'unsafe-inline'/);
-    assert.match(html, /id="error-banner" role="alert" aria-live="assertive"/);
+    assert.match(html, /id="error-banner" role="alert" aria-live="assertive" tabindex="-1"/);
 });
 
 test('actualiza cambios sin guardar, muestra errores y se recupera', async t => {

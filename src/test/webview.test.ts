@@ -4,8 +4,16 @@ import * as assert from 'assert';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { chromium, Browser, Frame } from 'playwright-core';
 import * as vscode from 'vscode';
+
+declare global {
+    interface Window {
+        axe: typeof import('axe-core');
+        oauthMessages: { type: string; requestId: string; authorizationUrl: string }[];
+    }
+}
 
 suite('Swagger UI webview', () => {
     let browser: Browser | undefined;
@@ -61,6 +69,123 @@ suite('Swagger UI webview', () => {
         assert.strictEqual(await vscode.workspace.applyEdit(edit), true);
     }
 
+    test('checks the rendered preview for accessibility violations', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-a11y-'));
+        const file = path.join(directory, 'api.json');
+        const response = { responses: { '200': { description: 'OK' } } };
+        await fs.writeFile(file, JSON.stringify({
+            openapi: '3.0.3',
+            info: { title: 'Accessibility API', version: '1.0.0' },
+            components: { securitySchemes: { Token: { type: 'http', scheme: 'bearer' } } },
+            security: [{ Token: [] }],
+            paths: {
+                '/example': Object.fromEntries(
+                    ['get', 'post', 'put', 'delete', 'patch', 'head', 'options']
+                        .map(method => [method, response])
+                ),
+                '/deprecated': { get: { ...response, deprecated: true } }
+            }
+        }));
+        textDocument = await vscode.workspace.openTextDocument(file);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        const frame = await waitForSwagger();
+        await frame.evaluate(await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8'));
+        const checkAccessibility = () => frame.evaluate(async () => {
+            const result = await window.axe.run(document, {
+                runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] }
+            });
+            return result.violations.map(violation => ({
+                id: violation.id,
+                nodes: violation.nodes.map(node => ({ target: node.target, html: node.html, summary: node.failureSummary }))
+            }));
+        });
+        assert.deepStrictEqual(await checkAccessibility(), []);
+        await frame.locator('.opblock-get .opblock-summary-control').first().click();
+        await frame.locator('.opblock-get .responses-wrapper').first().waitFor({ state: 'visible', timeout: 5000 });
+        assert.deepStrictEqual(await checkAccessibility(), []);
+        await frame.locator('.auth-wrapper .authorize').click();
+        await frame.locator('.dialog-ux input').first().waitFor({ state: 'visible', timeout: 5000 });
+        assert.deepStrictEqual(await checkAccessibility(), []);
+        await frame.getByRole('button', { name: 'Close', exact: true }).first().click();
+        try {
+            await frame.page().emulateMedia({ forcedColors: 'active' });
+            assert.strictEqual(await frame.evaluate(() => matchMedia('(forced-colors: active)').matches), true);
+            assert.deepStrictEqual(await checkAccessibility(), []);
+        } finally {
+            await frame.page().emulateMedia({ forcedColors: null });
+        }
+    });
+
+    test('renders referenced OpenAPI 3.1 response schemas', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        const requests: string[] = [];
+        for (const context of browser.contexts()) {
+            await context.route(/https:\/\/(?:oas-preview\.invalid|example\.test)\//, async route => {
+                requests.push(route.request().url());
+                await route.abort();
+            });
+        }
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-schema-'));
+        const file = path.join(directory, 'api.json');
+        const spec = (property: string, identifier = false) => JSON.stringify({
+            openapi: '3.1.0',
+            info: { title: 'Reference API', version: '1.0.0' },
+            paths: {
+                '/pets': {
+                    get: {
+                        responses: {
+                            '200': {
+                                description: 'OK',
+                                content: { 'application/json': { schema: { $ref: '#/components/schemas/Pet' } } }
+                            }
+                        }
+                    }
+                }
+            },
+            components: {
+                schemas: {
+                    Pet: {
+                        ...(identifier ? { $id: 'https://example.test/pet' } : {}),
+                        type: 'object',
+                        properties: {
+                            [property]: { type: 'string' },
+                            ...(identifier ? {} : { parent: { $ref: '#/components/schemas/Pet' } })
+                        }
+                    }
+                }
+            }
+        });
+        await fs.writeFile(file, spec('petName'));
+        textDocument = await vscode.workspace.openTextDocument(file);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        const frame = await waitForSwagger();
+        await frame.locator('.opblock-get .opblock-summary').click();
+        const responses = frame.locator('.opblock-get .responses-wrapper');
+        await responses.getByText('Schema', { exact: true }).click();
+        await frame.waitForFunction(
+            () => document.querySelector('.opblock-get .responses-wrapper')?.textContent?.includes('petName'),
+            undefined, { timeout: 5000 }
+        );
+        await replaceText(spec('updatedName'));
+        await frame.waitForFunction(
+            () => document.querySelector('.opblock-get .responses-wrapper')?.textContent?.includes('updatedName'),
+            undefined, { timeout: 5000 }
+        );
+        await replaceText(spec('identifiedName', true));
+        await frame.waitForFunction(
+            () => document.querySelector('.opblock-get .responses-wrapper')?.textContent?.includes('identifiedName'),
+            undefined, { timeout: 5000 }
+        );
+        assert.deepStrictEqual(requests, []);
+    });
+
     test('renders and updates specifications and recovers from YAML errors', async () => {
         const port = process.env.OAS_TEST_DEBUG_PORT;
         assert.ok(port, 'VS Code debugging port is required');
@@ -101,14 +226,28 @@ paths:
         assert.strictEqual(textDocument.isDirty, true);
         await frame.waitForFunction(title => document.querySelector('.info .title')?.textContent?.includes(title), 'Updated API', { timeout: 5000 });
 
+        const summary = operation.locator('.opblock-summary-control');
+        await summary.click();
+        assert.strictEqual(await frame.evaluate(() => document.hasFocus()), true);
+        assert.strictEqual(await summary.evaluate(element => document.activeElement === element), true);
         await replaceText('info: [');
         await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
         assert.match(await frame.locator('#error-banner').innerText(), /Error de sintaxis YAML/);
         assert.strictEqual(await frame.locator('#error-banner').getAttribute('role'), 'alert');
+        assert.strictEqual(await frame.locator('#error-banner').evaluate(element => document.activeElement === element), true);
 
         await replaceText(spec('Recovered API'));
         await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 5000 });
         await frame.waitForFunction(title => document.querySelector('.info .title')?.textContent?.includes(title), 'Recovered API', { timeout: 5000 });
+
+        await summary.click();
+        await vscode.window.showTextDocument(textDocument, { viewColumn: vscode.ViewColumn.One, preserveFocus: false });
+        await frame.waitForFunction(() => !document.hasFocus(), undefined, { timeout: 5000 });
+        await replaceText('info: [');
+        await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
+        assert.strictEqual(await frame.evaluate(() => document.hasFocus()), false);
+        await replaceText(spec('Recovered API'));
+        await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 5000 });
 
         await textDocument.save();
         const secondFile = path.join(directory, 'second.json');
@@ -189,21 +328,25 @@ components:
         await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 8000 });
     });
 
-    test('sends entered credentials and clears them when switching documents', async () => {
+    test('sends bearer and API key credentials and clears them when switching documents', async () => {
         const port = process.env.OAS_TEST_DEBUG_PORT;
         assert.ok(port);
         browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
-        const requests: { method: string; authorization: string | undefined }[] = [];
+        const requests: { method: string; authorization: string | undefined; apiKey: string | undefined }[] = [];
         for (const context of browser.contexts()) {
             await context.route('https://api.example.test/**', async route => {
                 const request = route.request();
-                requests.push({ method: request.method(), authorization: request.headers().authorization });
+                requests.push({
+                    method: request.method(),
+                    authorization: request.headers().authorization,
+                    apiKey: request.headers()['x-api-key']
+                });
                 await route.fulfill({
                     status: 200,
                     headers: {
                         'access-control-allow-origin': '*',
                         'access-control-allow-methods': 'GET, OPTIONS',
-                        'access-control-allow-headers': 'authorization, content-type',
+                        'access-control-allow-headers': 'authorization, content-type, x-api-key',
                         'content-type': 'application/json'
                     },
                     body: '{"ok":true}'
@@ -220,6 +363,7 @@ servers:
   - url: https://api.example.test
 security:
   - BearerAuth: []
+    ApiKeyAuth: []
 paths:
   /example:
     get:
@@ -231,15 +375,23 @@ components:
     BearerAuth:
       type: http
       scheme: bearer
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-api-key
 `);
         textDocument = await vscode.workspace.openTextDocument(file);
         await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
         await vscode.commands.executeCommand('oasPreview.open');
         const frame = await waitForSwagger();
         await frame.locator('.auth-wrapper .authorize').click();
-        await frame.locator('.dialog-ux input').first().fill('synthetic-test-token');
-        await frame.locator('.dialog-ux .auth-btn-wrapper .authorize').click();
-        await frame.locator('.dialog-ux .btn-done').click();
+        const bearer = frame.locator('.dialog-ux .auth-container').filter({ hasText: 'BearerAuth' });
+        const apiKey = frame.locator('.dialog-ux .auth-container').filter({ hasText: 'ApiKeyAuth' });
+        await bearer.locator('input').fill('synthetic-test-token');
+        await bearer.locator('.auth-btn-wrapper .authorize').click();
+        await apiKey.locator('input').fill('synthetic-test-key');
+        await apiKey.locator('.auth-btn-wrapper .authorize').click();
+        await frame.locator('.dialog-ux .btn-done').first().click();
         await frame.locator('.opblock-summary').click();
         await frame.locator('.try-out__btn').click();
         await frame.locator('.execute').click();
@@ -248,7 +400,8 @@ components:
             await new Promise(resolve => setTimeout(resolve, 50));
         }
         assert.ok(requests.some(request =>
-            request.method === 'GET' && request.authorization === 'Bearer synthetic-test-token'
+            request.method === 'GET' && request.authorization === 'Bearer synthetic-test-token' &&
+            request.apiKey === 'synthetic-test-key'
         ), JSON.stringify(requests));
 
         const secondFile = path.join(directory, 'second.yaml');
@@ -270,5 +423,237 @@ components:
         const gets = requests.filter(request => request.method === 'GET');
         assert.strictEqual(gets.length, 2, JSON.stringify(requests));
         assert.strictEqual(gets[1].authorization, undefined);
+        assert.strictEqual(gets[1].apiKey, undefined);
+    });
+
+    test('handles OAuth2 client credentials and clears the token when switching documents', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        const requests: { url: string; method: string; authorization?: string; body: string | null }[] = [];
+        let tokenAttempts = 0;
+        for (const context of browser.contexts()) {
+            await context.route('https://oauth.example.test/**', async route => {
+                const request = route.request();
+                requests.push({
+                    url: request.url(), method: request.method(),
+                    authorization: request.headers().authorization, body: request.postData()
+                });
+                const isToken = request.url().endsWith('/token') && request.method() === 'POST';
+                if (isToken) {
+                    tokenAttempts++;
+                }
+                await route.fulfill({
+                    status: isToken && tokenAttempts === 1 ? 401 : 200,
+                    headers: {
+                        'access-control-allow-origin': '*',
+                        'access-control-allow-methods': 'GET, POST, OPTIONS',
+                        'access-control-allow-headers': 'authorization, content-type',
+                        'content-type': 'application/json'
+                    },
+                    body: isToken
+                        ? tokenAttempts === 1
+                            ? '{"error":"invalid_client"}'
+                            : '{"access_token":"synthetic-oauth-token","token_type":"Bearer"}'
+                        : '{"ok":true}'
+                });
+            });
+        }
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-oauth-'));
+        const spec = (title: string) => JSON.stringify({
+            openapi: '3.0.3',
+            info: { title, version: '1.0.0' },
+            servers: [{ url: 'https://oauth.example.test' }],
+            security: [{ OAuth: [] }],
+            paths: { '/example': { get: { responses: { '200': { description: 'OK' } } } } },
+            components: {
+                securitySchemes: {
+                    OAuth: {
+                        type: 'oauth2',
+                        flows: { clientCredentials: { tokenUrl: 'https://oauth.example.test/token', scopes: {} } }
+                    }
+                }
+            }
+        });
+        const file = path.join(directory, 'oauth.json');
+        await fs.writeFile(file, spec('OAuth API'));
+        textDocument = await vscode.workspace.openTextDocument(file);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        const frame = await waitForSwagger();
+        await frame.locator('.auth-wrapper .authorize').click();
+        const dialog = frame.locator('.dialog-ux');
+        await dialog.locator('#client_id_clientCredentials').fill('synthetic-client');
+        await dialog.locator('#client_secret_clientCredentials').fill('synthetic-secret');
+        await dialog.locator('.auth-btn-wrapper .authorize').click();
+        await dialog.getByText(/invalid_client/i).first().waitFor({ state: 'visible', timeout: 5000 });
+        await dialog.locator('.auth-btn-wrapper .authorize').click();
+        await dialog.getByText('Logout', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+        const tokenRequests = requests.filter(request => request.url.endsWith('/token') && request.method === 'POST');
+        assert.strictEqual(tokenRequests.length, 2);
+        assert.strictEqual(tokenRequests[1].authorization,
+            `Basic ${Buffer.from('synthetic-client:synthetic-secret').toString('base64')}`);
+        assert.strictEqual(new URLSearchParams(tokenRequests[1].body ?? '').get('grant_type'), 'client_credentials');
+        await dialog.locator('.btn-done').first().click();
+        await frame.locator('.opblock-summary').click();
+        await frame.locator('.try-out__btn').click();
+        await frame.locator('.execute').click();
+        const firstDeadline = Date.now() + 5000;
+        while (!requests.some(request => request.url.endsWith('/example') && request.method === 'GET') &&
+            Date.now() < firstDeadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.ok(requests.some(request =>
+            request.url.endsWith('/example') && request.authorization === 'Bearer synthetic-oauth-token'
+        ));
+
+        const secondFile = path.join(directory, 'second-oauth.json');
+        await fs.writeFile(secondFile, spec('Second OAuth API'));
+        textDocument = await vscode.workspace.openTextDocument(secondFile);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        await frame.waitForFunction(
+            () => document.querySelector('.info .title')?.textContent?.includes('Second OAuth API'),
+            undefined, { timeout: 5000 }
+        );
+        await frame.locator('.opblock-summary').click();
+        await frame.locator('.try-out__btn').click();
+        await frame.locator('.execute').click();
+        const secondDeadline = Date.now() + 5000;
+        while (requests.filter(request => request.url.endsWith('/example') && request.method === 'GET').length < 2 &&
+            Date.now() < secondDeadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        const apiRequests = requests.filter(request => request.url.endsWith('/example') && request.method === 'GET');
+        assert.strictEqual(apiRequests.length, 2);
+        assert.strictEqual(apiRequests[1].authorization, undefined);
+    });
+
+    test('performs the Swagger authorization-code PKCE exchange with a simulated callback', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-pkce-'));
+        const file = path.join(directory, 'oauth.json');
+        const spec = {
+            openapi: '3.0.3',
+            info: { title: 'PKCE API', version: '1.0.0' },
+            paths: {},
+            security: [{ OAuth: [] }],
+            components: {
+                securitySchemes: {
+                    OAuth: {
+                        type: 'oauth2',
+                        flows: {
+                            authorizationCode: {
+                                authorizationUrl: 'https://oauth.example.test/authorize',
+                                tokenUrl: 'https://oauth.example.test/token',
+                                scopes: {}
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        await fs.writeFile(file, JSON.stringify(spec));
+        textDocument = await vscode.workspace.openTextDocument(file);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        const frame = await waitForSwagger();
+        const script = await frame.locator('script[nonce]').textContent();
+        assert.ok(script);
+        const page = frame.page();
+        await frame.evaluate(() => {
+            const element = document.createElement('iframe');
+            element.id = 'oauth-test-frame';
+            element.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:100000;background:white';
+            document.body.appendChild(element);
+        });
+        const child = frame.childFrames().find(item => item.name() === 'oauth-test-frame') ??
+            await frame.locator('#oauth-test-frame').elementHandle().then(handle => handle?.contentFrame());
+        assert.ok(child);
+        try {
+            const tokenBodies: string[] = [];
+            await page.route('https://oauth.example.test/**', async route => {
+                const request = route.request();
+                if (request.method() === 'POST') {
+                    tokenBodies.push(request.postData() ?? '');
+                }
+                await route.fulfill({
+                    status: 200,
+                    headers: {
+                        'access-control-allow-origin': '*',
+                        'access-control-allow-methods': 'POST, OPTIONS',
+                        'access-control-allow-headers': 'authorization, content-type',
+                        'content-type': 'application/json'
+                    },
+                    body: '{"access_token":"synthetic-pkce-token","token_type":"Bearer"}'
+                });
+            });
+            await child.setContent('<!DOCTYPE html><div id="error-banner"></div><div id="swagger-ui"></div>');
+            await child.evaluate(`
+                window.oauthMessages = [];
+                window.acquireVsCodeApi = () => ({ postMessage: message => window.oauthMessages.push(message) });
+            `);
+            await child.evaluate(await fs.readFile(require.resolve('swagger-ui-dist/swagger-ui-bundle.js'), 'utf8'));
+            await child.evaluate(script);
+            await child.evaluate(value => window.postMessage({
+                type: 'updateSpec', revision: 1, documentGeneration: 1, spec: value
+            }, '*'), spec);
+            await child.locator('.swagger-ui .info .title').waitFor({ state: 'visible', timeout: 5000 });
+            await child.locator('.auth-wrapper .authorize').click();
+            await child.locator('#client_id_authorizationCode').fill('synthetic-client');
+            await child.locator('.dialog-ux .auth-btn-wrapper .authorize').click();
+            try {
+                await child.waitForFunction(() => window.oauthMessages.some(message => message.type === 'oauthStart'),
+                    undefined, { timeout: 5000 });
+            } catch (error) {
+                assert.fail(`${String(error)}; dialog: ${await child.locator('.dialog-ux').innerText()}; messages: ${
+                    JSON.stringify(await child.evaluate(() => window.oauthMessages))
+                }`);
+            }
+            const start = await child.evaluate(() => window.oauthMessages.find(message => message.type === 'oauthStart'));
+            assert.ok(start);
+            const authorization = new URL(start.authorizationUrl);
+            assert.strictEqual(authorization.searchParams.get('response_type'), 'code');
+            assert.strictEqual(authorization.searchParams.get('code_challenge_method'), 'S256');
+            await child.evaluate(requestId => window.postMessage({
+                type: 'oauthError', requestId, message: 'Synthetic authorization denial'
+            }, '*'), start.requestId);
+            await child.locator('.dialog-ux').getByText('Synthetic authorization denial')
+                .waitFor({ state: 'visible', timeout: 5000 });
+            await child.locator('.dialog-ux .auth-btn-wrapper .authorize').click();
+            await child.waitForFunction(
+                () => window.oauthMessages.filter(message => message.type === 'oauthStart').length === 2,
+                undefined, { timeout: 5000 }
+            );
+            const retry = await child.evaluate(() => window.oauthMessages.filter(message => message.type === 'oauthStart')[1]);
+            const retryAuthorization = new URL(retry.authorizationUrl);
+            const redirectUri = 'vscode://raicerk.oas-local-preview/oauth2/callback';
+            await child.evaluate(({ requestId, redirectUri }) => window.postMessage({
+                type: 'oauthResult', requestId, redirectUri, code: 'synthetic-code'
+            }, '*'), { requestId: retry.requestId, redirectUri });
+            await child.locator('.dialog-ux').getByText('Logout', { exact: true })
+                .waitFor({ state: 'visible', timeout: 5000 });
+            assert.strictEqual(tokenBodies.length, 1);
+            const body = new URLSearchParams(tokenBodies[0]);
+            assert.strictEqual(body.get('grant_type'), 'authorization_code');
+            assert.strictEqual(body.get('code'), 'synthetic-code');
+            assert.strictEqual(body.get('client_id'), 'synthetic-client');
+            assert.strictEqual(body.get('redirect_uri'), redirectUri);
+            const verifier = body.get('code_verifier');
+            assert.ok(verifier);
+            assert.strictEqual(createHash('sha256').update(verifier).digest('base64url'),
+                retryAuthorization.searchParams.get('code_challenge'));
+        } finally {
+            await page.unroute('https://oauth.example.test/**');
+            await frame.locator('#oauth-test-frame').evaluate(element => element.remove());
+        }
+        await frame.locator('.auth-wrapper .authorize').click();
+        await frame.locator('#client_id_authorizationCode').fill('synthetic-client');
+        await frame.locator('.dialog-ux .auth-btn-wrapper .authorize').click();
+        // VS Code refuses modal dialogs in extension tests.
+        await frame.locator('.dialog-ux').getByText(/No se pudo iniciar OAuth2:.*DialogService/)
+            .waitFor({ state: 'visible', timeout: 5000 });
     });
 });

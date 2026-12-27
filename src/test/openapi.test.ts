@@ -41,8 +41,8 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
             workspaceRoots: [workspace],
             trusted: true,
             signal: new AbortController().signal,
-            readLocal: (_requested, canonical) => fs.readFile(canonical, 'utf8'),
-            approveOrigin: async () => false,
+            readOpenDocument: async () => undefined,
+            approveReference: async () => false,
             remoteCache: new Map(),
             ...overrides
         });
@@ -111,10 +111,46 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
     test('uses the current unsaved contents of a referenced file', async () => {
         await fs.writeFile(path.join(workspace, 'pet.yaml'), 'type: object\n');
         const result = await validate(source('3.1.0', './pet.yaml'), {
-            readLocal: async () => 'type: object\nproperties:\n  unsaved:\n    type: string\n'
+            readOpenDocument: async () => 'type: object\nproperties:\n  unsaved:\n    type: string\n'
         });
         assert.deepStrictEqual(result.issues, []);
         assert.match(JSON.stringify(result.spec), /unsaved/);
+    });
+
+    test('rejects a referenced file that grows after the initial size check', async () => {
+        const reference = path.join(workspace, 'pet.yaml');
+        await fs.writeFile(reference, 'type: string\n');
+        const result = await validate(source('3.1.0', './pet.yaml'), {
+            readOpenDocument: async () => {
+                await fs.writeFile(reference, Buffer.alloc(5 * 1024 * 1024 + 1, 0x20));
+                return undefined;
+            }
+        });
+        assert.strictEqual(result.spec, undefined);
+        assert.ok(result.issues.some(problem => /hasta 5 MiB|límite de 5 MiB/.test(problem.message)));
+    });
+
+    test('accepts a referenced file at the 5 MiB limit', async () => {
+        const reference = path.join(workspace, 'pet.yaml');
+        const prefix = 'type: string\n#';
+        await fs.writeFile(reference, prefix + 'a'.repeat(5 * 1024 * 1024 - Buffer.byteLength(prefix)));
+        const result = await validate(source('3.1.0', './pet.yaml'));
+        assert.deepStrictEqual(result.issues, []);
+        assert.ok(result.spec);
+    });
+
+    test('stops before opening a local reference after cancellation', async () => {
+        const reference = path.join(workspace, 'pet.yaml');
+        const controller = new AbortController();
+        await fs.writeFile(reference, 'type: string\n');
+        await assert.rejects(validate(source('3.1.0', './pet.yaml'), {
+            signal: controller.signal,
+            readOpenDocument: async () => {
+                controller.abort();
+                await fs.unlink(reference);
+                return undefined;
+            }
+        }), { name: 'AbortError' });
     });
 
     test('tracks a missing local reference so it can be revalidated when created', async () => {
@@ -133,6 +169,56 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
         assert.ok(result.spec);
     });
 
+    test('accepts JSON pointers outside the scope of schema identifiers', async () => {
+        const text = `${source('3.1.0')}components:
+  schemas:
+    Pet:
+      $id: 'https://example.test/schema'
+      type: object
+      properties:
+        name:
+          type: string
+    PetReference:
+      $ref: '#/components/schemas/Pet'
+`;
+        const result = await validate(text);
+        assert.deepStrictEqual(result.issues, []);
+        assert.ok(result.spec);
+    });
+
+    test('rejects anchor references when a schema identifier is present', async () => {
+        const text = `${source('3.1.0')}components:
+  schemas:
+    Pet:
+      $id: 'https://example.test/schema'
+      $anchor: pet
+      type: object
+    PetReference:
+      $ref: '#pet'
+`;
+        const result = await validate(text);
+        assert.strictEqual(result.spec, undefined);
+        assert.ok(result.issues.some(problem => /\$id/.test(problem.message)));
+    });
+
+    test('rejects external references outside an identified schema before requesting access', async () => {
+        let requested = false;
+        const text = `${source('3.1.0')}components:
+  schemas:
+    Pet:
+      $id: 'https://example.test/pet'
+      type: object
+    Other:
+      $ref: 'https://other.example/schema.json'
+`;
+        const result = await validate(text, {
+            approveReference: async () => { requested = true; return true; }
+        });
+        assert.strictEqual(result.spec, undefined);
+        assert.ok(result.issues.some(problem => /\$id/.test(problem.message)));
+        assert.strictEqual(requested, false);
+    });
+
     test('rejects references with schema identifiers before loading any resources', async () => {
         let fetched = false;
         let prompted = false;
@@ -146,7 +232,7 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
           $ref: 'name.yaml'
 `;
         const result = await validate(text, {
-            approveOrigin: async () => { prompted = true; return true; }
+            approveReference: async () => { prompted = true; return true; }
         });
         assert.strictEqual(result.spec, undefined);
         assert.ok(result.issues.some(problem => /\$id/.test(problem.message)));
@@ -164,7 +250,7 @@ properties:
         let fetched = false;
         globalThis.fetch = async () => { fetched = true; throw new Error('Unexpected request'); };
         const result = await validate(source('3.1.0', './pet.yaml'), {
-            approveOrigin: async () => true
+            approveReference: async () => true
         });
         assert.strictEqual(result.spec, undefined);
         assert.ok(result.issues.some(problem => /\$id/.test(problem.message)));
@@ -206,8 +292,6 @@ properties:
       properties:
         examples:
           $id: 'https://example.test/schema'
-          type: string
-        other:
           $ref: '#/components/schemas/Pet'
 `;
         const result = await validate(text);
@@ -221,6 +305,7 @@ properties:
     First:
       properties: &shared
         $id: 'https://example.test/schema'
+        $ref: '#/components/schemas/Second'
     Second: *shared
     Third:
       $ref: '#/components/schemas/Second'
@@ -230,7 +315,7 @@ properties:
         assert.ok(result.issues.some(problem => /\$id/.test(problem.message)));
     });
 
-    test('requires approval for each HTTPS origin, including redirects', async () => {
+    test('requires approval for each HTTPS URL, including redirects', async () => {
         const calls: string[] = [];
         const approvals: string[] = [];
         globalThis.fetch = async input => {
@@ -246,19 +331,41 @@ properties:
         assert.ok(denied.issues.some(problem => /no autorizado/.test(problem.message)));
 
         const allowed = await validate(text, {
-            approveOrigin: async origin => { approvals.push(origin); return true; }
+            approveReference: async url => { approvals.push(url); return true; }
         });
-        assert.deepStrictEqual(approvals, ['https://first.example', 'https://second.example']);
+        assert.deepStrictEqual(approvals, ['https://first.example/pet.yaml', 'https://second.example/pet.yaml']);
         assert.strictEqual(calls.length, 2);
         assert.deepStrictEqual(allowed.issues, []);
         assert.ok(allowed.spec);
         assert.doesNotMatch(JSON.stringify(allowed.spec), /https:\/\/first\.example/);
     });
 
+    test('asks separately for a redirect to another URL on the same origin', async () => {
+        const calls: string[] = [];
+        const approvals: string[] = [];
+        globalThis.fetch = async input => {
+            calls.push(String(input));
+            return new Response(null, { status: 302, headers: { location: '/private.yaml?version=2' } });
+        };
+        const result = await validate(source('3.1.0', 'https://example.test/public.yaml?version=1'), {
+            approveReference: async url => {
+                approvals.push(url);
+                return url.includes('/public.yaml');
+            }
+        });
+        assert.deepStrictEqual(approvals, [
+            'https://example.test/public.yaml?version=1',
+            'https://example.test/private.yaml?version=2'
+        ]);
+        assert.deepStrictEqual(calls, ['https://example.test/public.yaml?version=1']);
+        assert.ok(result.issues.some(problem => /no autorizado/.test(problem.message)));
+        assert.strictEqual(result.spec, undefined);
+    });
+
     test('rejects HTTP and URL credentials without making a network request', async () => {
         globalThis.fetch = async () => { throw new Error('No network request expected'); };
         for (const reference of ['http://example.test/pet.yaml', 'https://user:password@example.test/pet.yaml']) {
-            const result = await validate(source('3.0.3', reference), { approveOrigin: async () => true });
+            const result = await validate(source('3.0.3', reference), { approveReference: async () => true });
             assert.ok(result.issues.length);
             assert.strictEqual(result.spec, undefined);
         }
@@ -271,11 +378,28 @@ properties:
             return new Response(null, { status: 302, headers: { location: 'http://second.example/pet.yaml' } });
         };
         const result = await validate(source('3.1.0', 'https://first.example/pet.yaml'), {
-            approveOrigin: async () => true
+            approveReference: async () => true
         });
         assert.ok(result.issues.length);
         assert.deepStrictEqual(calls, ['https://first.example/pet.yaml']);
         assert.strictEqual(result.spec, undefined);
+    });
+
+    test('cancels a remote response that exceeds the size limit', async () => {
+        let cancelled = false;
+        globalThis.fetch = async () => new Response(new ReadableStream({
+            start(controller) {
+                controller.enqueue(new Uint8Array(5 * 1024 * 1024));
+                controller.enqueue(new Uint8Array(1));
+            },
+            cancel() { cancelled = true; }
+        }));
+        const result = await validate(source('3.1.0', 'https://example.test/large.yaml'), {
+            approveReference: async () => true
+        });
+        assert.strictEqual(result.spec, undefined);
+        assert.ok(result.issues.some(problem => /límite de 5 MiB/.test(problem.message)));
+        assert.strictEqual(cancelled, true);
     });
 
     test('resolves nested references relative to the final redirect URL', async () => {
@@ -295,7 +419,7 @@ properties:
             throw new Error(`Unexpected request: ${url}`);
         };
         const result = await validate(source('3.1.0', 'https://first.example/pet.yaml'), {
-            approveOrigin: async () => true
+            approveReference: async () => true
         });
         assert.deepStrictEqual(result.issues, []);
         assert.ok(result.spec);
@@ -312,7 +436,7 @@ properties:
         globalThis.fetch = async () => { fetched = true; throw new Error('Unexpected request'); };
         await assert.rejects(validate(source('3.1.0', 'https://first.example/pet.yaml'), {
             signal: controller.signal,
-            approveOrigin: async () => { controller.abort(); return true; }
+            approveReference: async () => { controller.abort(); return true; }
         }));
         assert.strictEqual(fetched, false);
     });

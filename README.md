@@ -38,8 +38,8 @@ code --install-extension .\oas-local-preview-0.0.1.vsix
 incluyendo la comprobación de tipos, el lint y la compilación de producción.
 El nombre del VSIX cambia si cambia la versión en `package.json`; generar otro
 con el mismo nombre puede sobrescribir el anterior. El script usa
-`--allow-missing-repository` porque el repositorio aún no tiene una URL
-configurada. La licencia MIT se incluye en el paquete.
+los metadatos del repositorio configurado en `package.json`. La licencia MIT
+se incluye en el paquete.
 
 ## Uso
 
@@ -83,20 +83,26 @@ paths:
   referenciados que estén abiertos y se vuelven a validar sus cambios.
 - Las referencias externas solo se cargan en espacios de trabajo confiables.
   Las remotas deben usar HTTPS sin credenciales en la URL y requieren
-  confirmación explícita por origen, incluidas las redirecciones a otros
-  orígenes. Cada archivo referenciado está limitado a 5 MiB. La aprobación y
-  la caché remota duran hasta cerrar el panel o volver a ejecutar el comando;
-  vuelve a ejecutar el comando para solicitar otra vez el contenido remoto.
+  confirmación explícita para cada URL completa, incluidas las redirecciones y
+  las referencias descubiertas en archivos remotos. La aprobación de una URL
+  no autoriza otras del mismo dominio. Cada archivo referenciado está limitado
+  a 5 MiB; la lectura local también está limitada si el archivo crece durante
+  la operación. La aprobación y la caché remota duran hasta cerrar el panel o
+  volver a ejecutar el comando; vuelve a ejecutarlo para solicitar otra vez el
+  contenido remoto.
 - El documento principal también está limitado a 5 MiB en UTF-8. Si supera el
   límite, se muestra un diagnóstico; al reducirlo se reanuda la validación.
 - **Limitación de OpenAPI 3.1:** se acepta `$id` en el documento principal
-  cuando este no contiene referencias; no se consulta la URL del identificador.
-  Los documentos referenciados con `$id`, los documentos que combinan `$id`
-  con referencias y cualquier `$dynamicRef` o `$recursiveRef` se rechazan con
-  un diagnóstico: el resolutor actual no implementa de forma segura su alcance.
+  cuando no hay referencias o cuando todas son punteros JSON internos situados
+  fuera del alcance de cualquier `$id`; no se consulta la URL del identificador.
+  Los documentos referenciados con `$id`, las referencias dentro del alcance
+  de un `$id`, las referencias externas o por ancla combinadas con `$id` y
+  cualquier `$dynamicRef` o `$recursiveRef` se rechazan con un diagnóstico:
+  el resolutor actual no implementa de forma segura su alcance.
   La compatibilidad con JSON Schema 2020-12 todavía no está completada ni
-  verificada. La validación tampoco sustituye la comprobación funcional de
-  cada API.
+  verificada. Se ha probado la representación de referencias internas de
+  esquemas de respuesta en Swagger UI, pero conviene comprobar cada documento;
+  la validación tampoco sustituye la comprobación funcional de cada API.
 - Los recursos de la interfaz son locales, pero Swagger UI puede cargar imágenes
   HTTPS indicadas por el documento y, al ejecutar una operación, enviar
   solicitudes a la API seleccionada. Estas solicitudes no usan la confirmación
@@ -105,8 +111,32 @@ paths:
   introducir credenciales; no uses secretos con especificaciones no confiables.
 - La autorización no se guarda de forma persistente y se reinicia al cambiar de
   documento. Mientras se mantiene abierto el mismo documento, puede permanecer
-  en memoria, incluso con el panel oculto. Se ha probado la autenticación Bearer
-  con un servidor simulado; los flujos OAuth2 no se han verificado.
+  en memoria, incluso con el panel oculto. Con servidores simulados se han
+  probado Bearer, una clave API en cabecera y OAuth2 `clientCredentials` y
+  `authorizationCode` con PKCE. La integración con proveedores reales y el
+  retorno desde el navegador aún requieren validación.
+
+### OAuth2 con authorization code y PKCE
+
+1. En **Authorize**, introduce el `client_id` y selecciona los permisos
+   necesarios. Usa únicamente un proveedor y una especificación confiables.
+2. La extensión muestra la URL de redirección de VS Code y permite copiarla.
+   Regístrala exactamente como aparece en el proveedor antes de continuar.
+   Esta URL puede cambiar según la ventana o el entorno de VS Code; el proveedor
+   debe aceptar el esquema y los parámetros que se muestran.
+3. Pulsa **Abrir navegador**, completa la autorización y permite que el
+   navegador vuelva a VS Code. Mantén abierta la vista previa original.
+
+La URL de autorización debe usar HTTPS. El retorno se valida para el intento
+activo, que caduca cinco minutos después de abrir el navegador y se cancela si
+cambia la especificación, se vuelve a abrir la vista previa o se cierra el
+panel. La apertura del navegador está limitada a VS Code de escritorio local
+en Windows o macOS; no funciona en entornos remotos o web. El intercambio del
+código por el token se realiza desde Swagger UI y requiere que el servidor de
+tokens permita CORS. El flujo implícito no está
+admitido por esta integración. La compatibilidad real depende del proveedor,
+la configuración de red y la capacidad del navegador para abrir el enlace de
+VS Code; prueba el flujo en tu entorno antes de usarlo con datos reales.
 
 ## Desarrollo
 
@@ -133,6 +163,8 @@ Comandos disponibles:
 | `npm run package` | Genera la compilación optimizada; no crea por sí solo un VSIX. |
 | `npm run package:vsix` | Crea el VSIX instalable con los metadatos actuales. |
 | `npm audit --omit=dev` | Audita las dependencias de producción conocidas por el registro npm. |
+| `npm audit` | Audita también las dependencias de desarrollo. |
+| `npm outdated` | Consulta las versiones de dependencias disponibles. |
 
 En PowerShell, si la política local impide ejecutar `npm.ps1` o `npx.ps1`, se
 pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
@@ -140,6 +172,7 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
 ### Estructura
 
 - `src/extension.ts`: comando, ciclo de vida del panel, diagnósticos y webview.
+- `src/oauth.ts`: autorización OAuth2 y gestión de la redirección a VS Code.
 - `src/openapi.mts`: validación OpenAPI y resolución de referencias.
 - `src/test/openapi.test.ts`: pruebas de validación y resolución de referencias.
 - `test/extension.test.cjs`: pruebas del flujo de la extensión con una API de
@@ -158,14 +191,26 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
 
 El flujo de GitHub Actions instala las dependencias con `npm ci`, ejecuta
 `npm test` con VS Code 1.150.0 y con la versión estable, audita las dependencias
-de producción y genera un VSIX temporal. Para seleccionar una versión concreta
-localmente en PowerShell:
+de producción y desarrollo, y comprueba el contenido de un VSIX temporal.
+Puede iniciarse mediante un push, un pull request o manualmente desde la pestaña
+**Actions** una vez que esté en el repositorio. El VSIX temporal no se publica
+como artefacto descargable.
+Para seleccionar una versión concreta localmente en PowerShell:
 
 ```powershell
 $env:OAS_TEST_VSCODE_VERSION = '1.150.0'
 npm test
 Remove-Item Env:\OAS_TEST_VSCODE_VERSION
 ```
+
+Las sustituciones de `glob` y `minimatch` en `overrides` adelantan versiones
+mayores a las solicitadas por algunas herramientas de desarrollo para corregir
+alertas conocidas; `npm-run-all` conserva su versión compatible de
+`minimatch`. Se han ejecutado las pruebas y comprobado el VSIX en Windows, pero
+esto no garantiza todos los usos de esas herramientas. Revisa las versiones
+originales tras cada actualización, elimina las sustituciones cuando ya no
+sean necesarias y vuelve a ejecutar `npm ci`, `npm audit`, las pruebas y el
+empaquetado.
 
 ### Cobertura de pruebas
 
@@ -180,8 +225,18 @@ cambios sin guardar, errores de sintaxis y estructura, recuperación, cambio de
 documento y referencias locales anidadas. Las pruebas del validador cubren
 JSON, YAML, versiones, restricciones locales y consentimiento HTTPS; las
 solicitudes de red de estas pruebas están simuladas.
-Una prueba de Swagger UI usa solicitudes simuladas para comprobar el envío de
-una credencial Bearer y su aislamiento al cambiar de documento.
+Una prueba de Swagger UI usa solicitudes simuladas para comprobar el envío
+conjunto de credenciales Bearer y de clave API, y su aislamiento al cambiar
+de documento. Otra comprueba un error y una autorización OAuth2
+`clientCredentials`, el uso del token y su aislamiento al cambiar de documento.
+Para `authorizationCode` se prueban por separado el puente de VS Code con
+retornos simulados y el intercambio PKCE con Swagger UI y un servidor simulado;
+no se abre un navegador externo ni se prueba un proveedor real.
+También se comprueban el límite de lectura de referencias y el foco del teclado
+cuando aparece un error. Se ejecuta axe-core con reglas WCAG 2 A/AA y 2.1 A/AA
+en la vista, una operación expandida, el diálogo de autorización y con colores
+forzados emulados; esto no sustituye pruebas con lector de pantalla ni alto
+contraste en los sistemas objetivo.
 La prueba visual usa `playwright-core` con el navegador integrado en VS Code:
 no descarga otro navegador. Durante `npm test` se abre un puerto de depuración
 local temporal, por lo que el entorno debe permitir conexiones a `127.0.0.1`.
@@ -197,7 +252,9 @@ actualizaciones y los errores de validación llevan una revisión para descartar
 mensajes antiguos; si falla la entrega vigente, VS Code muestra un error. La
 vista se oculta mientras hay un error para no confundirla con el documento activo.
 El script integrado usa un nonce en la política de contenido y el aviso de
-error se anuncia como alerta para tecnologías de asistencia.
+error se anuncia como alerta para tecnologías de asistencia. Si el foco está en
+la vista cuando aparece un error, pasa al aviso; si está en el editor, no se
+desplaza a la vista.
 
 ## Licencia
 
@@ -215,16 +272,18 @@ Prioridades pendientes:
 3. **Validación y compatibilidad (parcial):** completar y verificar la
    compatibilidad con JSON Schema 2020-12 en OpenAPI 3.1, en particular `$id` y
    las referencias dinámicas, sin permitir accesos fuera de los límites
-   autorizados. Ampliar las pruebas de compatibilidad antes de considerarla
-   completa.
+   autorizados. Ampliar las pruebas de representación y compatibilidad en
+   Swagger UI antes de considerarla completa.
 4. **Robustez y seguridad (parcial):** completar una revisión de seguridad y de
-   accesibilidad en los entornos objetivo; probar escenarios adicionales de
-   autenticación, permisos y fallos de archivos y red.
-5. **Distribución y mantenimiento (parcial):** ejecutar y supervisar el flujo
-   de CI en el repositorio real, completar los metadatos de publicación con la
-   URL del repositorio y mantener actualizadas las dependencias. La auditoría
-   del 26 de diciembre de 2026 informó siete alertas moderadas en dependencias
-   de desarrollo y ninguna en producción; vuelve a ejecutarla antes de publicar.
+   accesibilidad en los entornos objetivo, incluido lector de pantalla y alto
+   contraste en Windows y macOS; verificar el retorno OAuth2 desde el navegador
+   y proveedores reales, además de escenarios adicionales de permisos y fallos.
+5. **Distribución y mantenimiento (parcial):** comprobar el flujo de CI en el
+   repositorio con los cambios actuales y validar la publicación en Marketplace.
+   La auditoría
+   del 26 de diciembre de 2026 no informó vulnerabilidades después de las
+   sustituciones descritas en **Integración continua**; vuelve a auditar antes
+   de publicar.
 
 Para contribuir, instala las dependencias, crea una rama, implementa un cambio
 acotado con pruebas pertinentes y ejecuta `npm run compile` y `npm test`. Abre
@@ -234,6 +293,20 @@ Completar los pendientes es una base para una versión candidata, no una garant�
 automática de producción. Antes de liberarla, valida el VSIX en los entornos
 objetivo, revisa seguridad y dependencias, automatiza las pruebas y acuerda
 criterios de aceptación y soporte con el equipo responsable.
+
+### Preparación para Marketplace
+
+La extensión aún no se ha publicado. Antes de hacerlo:
+
+1. Crea o confirma que controlas el publicador `raicerk` configurado en
+   `package.json`; modifica ese identificador si vas a usar otro.
+2. Sube los cambios al repositorio y comprueba el CI allí.
+3. Resuelve los pendientes de compatibilidad y validación, revisa la versión y
+   vuelve a generar y comprobar el VSIX.
+4. Publica el VSIX desde el portal de administración de Marketplace o configura
+   publicación de confianza con GitHub Actions según la
+   [documentación oficial](https://code.visualstudio.com/api/working-with-extensions/publishing-extension).
+   No compartas tokens ni credenciales en el repositorio ni en conversaciones.
 
 ### Comprobación manual del VSIX
 
@@ -250,3 +323,15 @@ VS Code. Abre un archivo como el ejemplo de arriba y verifica:
 Esta comprobación debe hacerse con la extensión instalada desde el VSIX, no
 solo con la ventana de desarrollo. Revisa también que no exista otra instalación
 de la misma extensión que pueda interferir.
+
+Para completar la validación del punto 4, registra la versión de VS Code y del
+sistema operativo y comprueba también:
+
+- En Windows con NVDA y un tema de alto contraste, y en macOS con VoiceOver y
+  la opción de aumentar contraste, recorre la vista con teclado. Comprueba los
+  nombres de controles, la apertura y cierre de una operación y del diálogo
+  **Authorize**, el foco visible y el anuncio y recuperación de un error.
+- Con un proveedor de pruebas que admita la URL mostrada por VS Code, comprueba
+  el flujo PKCE completo, la cancelación, el rechazo del proveedor y que el token
+  no se conserve al cambiar de documento o cerrar el panel. No uses secretos
+  de producción en estas pruebas.

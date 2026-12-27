@@ -38,8 +38,8 @@ export interface ValidationOptions {
     workspaceRoots: readonly string[];
     trusted: boolean;
     signal: AbortSignal;
-    readLocal: (requestedPath: string, canonicalPath: string) => Promise<string>;
-    approveOrigin: (origin: string) => Promise<boolean>;
+    readOpenDocument: (requestedPath: string, canonicalPath: string) => Promise<string | undefined>;
+    approveReference: (url: string) => Promise<boolean>;
     remoteCache: Map<string, { body: string; finalUrl: string }>;
 }
 
@@ -60,6 +60,35 @@ function isUrl(value: string): boolean {
 
 function assertActive(signal: AbortSignal): void {
     signal.throwIfAborted();
+}
+
+async function readLocalFile(file: string, signal: AbortSignal): Promise<string> {
+    const handle = await fs.open(file, 'r');
+    try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size > maxReferenceBytes) {
+            throw new Error('La referencia local debe ser un archivo de hasta 5 MiB.');
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        while (true) {
+            assertActive(signal);
+            const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, maxReferenceBytes + 1 - size));
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+            assertActive(signal);
+            if (bytesRead === 0) {
+                break;
+            }
+            size += bytesRead;
+            if (size > maxReferenceBytes) {
+                throw new Error('La referencia local supera el límite de 5 MiB.');
+            }
+            chunks.push(buffer.subarray(0, bytesRead));
+        }
+        return Buffer.concat(chunks, size).toString('utf8');
+    } finally {
+        await handle.close();
+    }
 }
 
 function parseReference(value: string): URL | undefined {
@@ -163,7 +192,11 @@ class RestrictedResolver extends BaseResolver {
         if (!stat.isFile() || stat.size > maxReferenceBytes) {
             throw new Error('La referencia local debe ser un archivo de hasta 5 MiB.');
         }
-        const body = await this.options.readLocal(requested, canonical);
+        const openDocument = await this.options.readOpenDocument(requested, canonical);
+        assertActive(this.options.signal);
+        const body = openDocument === undefined
+            ? await readLocalFile(canonical, this.options.signal)
+            : openDocument;
         assertActive(this.options.signal);
         if (Buffer.byteLength(body, 'utf8') > maxReferenceBytes) {
             throw new Error('La referencia local supera el límite de 5 MiB.');
@@ -182,8 +215,8 @@ class RestrictedResolver extends BaseResolver {
             if (url.protocol !== 'https:' || url.username || url.password) {
                 throw new Error('Solo se permiten referencias HTTPS sin credenciales en la URL.');
             }
-            if (!await this.options.approveOrigin(url.origin)) {
-                throw new Error(`Acceso no autorizado a ${url.origin}.`);
+            if (!await this.options.approveReference(url.href)) {
+                throw new Error(`Acceso no autorizado a ${url.href}.`);
             }
             assertActive(this.options.signal);
             const response = await fetch(url, {
@@ -261,7 +294,7 @@ const namedMaps = new Set([
 
 function findSpecProperty(
     value: unknown,
-    matches: (key: string, value: unknown) => string | undefined,
+    matches: (key: string, value: unknown, parent: object) => string | undefined,
     seen = new WeakMap<object, Set<string>>(),
     mode: 'object' | 'namedMap' | 'examples' | 'example' = 'object'
 ): string | undefined {
@@ -291,7 +324,7 @@ function findSpecProperty(
             }
             continue;
         }
-        const matched = matches(key, child);
+        const matched = matches(key, child, value);
         if (matched) {
             return matched;
         }
@@ -324,9 +357,16 @@ function unsupportedSchemaReferences(value: unknown, externalDocument: boolean):
         return `La resolución de ${dynamic} de JSON Schema aún no es compatible de forma segura.`;
     }
     const hasId = findSpecProperty(value, key => key === '$id' ? key : undefined);
-    if (hasId && (externalDocument || findSpecProperty(value, key =>
-        key === '$ref' || key === 'externalValue' ? key : undefined
-    ))) {
+    const scopedReference = hasId && findSpecProperty(value, (key, _child, parent) =>
+        key === '$id' && findSpecProperty(parent, reference =>
+            reference === '$ref' || reference === 'externalValue' ? reference : undefined
+        ) ? key : undefined
+    );
+    const nonPointerReference = hasId && findSpecProperty(value, (key, child) =>
+        key === 'externalValue' ||
+        (key === '$ref' && (typeof child !== 'string' || !child.startsWith('#/'))) ? key : undefined
+    );
+    if (hasId && (externalDocument || scopedReference || nonPointerReference)) {
         return 'Las referencias en documentos con $id de JSON Schema aún no son compatibles de forma segura.';
     }
     return undefined;
