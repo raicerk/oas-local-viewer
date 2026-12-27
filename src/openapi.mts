@@ -29,6 +29,8 @@ export interface ValidationIssue {
     endColumn: number;
     message: string;
     severity: 'error' | 'warn';
+    hasLocation: boolean;
+    code?: string;
 }
 
 export interface ValidationOptions {
@@ -265,8 +267,13 @@ class RestrictedResolver extends BaseResolver {
     }
 }
 
-function issue(file: string, message: string, line = 0, column = 0): ValidationIssue {
-    return { file, line, column, endLine: line, endColumn: column + 1, message, severity: 'error' };
+function issue(file: string, message: string, line?: number, column?: number, code?: string): ValidationIssue {
+    const startLine = line ?? 0;
+    const startColumn = column ?? 0;
+    return {
+        file, line: startLine, column: startColumn, endLine: startLine, endColumn: startColumn + 1,
+        message, severity: 'error', hasLocation: line !== undefined, code
+    };
 }
 
 function mapProblems(problems: NormalizedProblem[]): ValidationIssue[] {
@@ -281,7 +288,9 @@ function mapProblems(problems: NormalizedProblem[]): ValidationIssue[] {
             endLine: Math.max(0, end.line - 1),
             endColumn: Math.max(0, end.col - 1),
             message: problem.message,
-            severity: problem.severity
+            severity: problem.severity,
+            hasLocation: true,
+            code: problem.ruleId
         };
     });
 }
@@ -398,7 +407,7 @@ export async function validateOpenApi(options: ValidationOptions): Promise<Valid
     } catch (error: unknown) {
         const mark = error instanceof yaml.YAMLException ? error.mark : undefined;
         return {
-            issues: [issue(file, `Error de sintaxis ${options.json ? 'JSON' : 'YAML'}: ${error instanceof Error ? error.message : String(error)}`, mark?.line, mark?.column)],
+            issues: [issue(file, `Error de sintaxis ${options.json ? 'JSON' : 'YAML'}: ${error instanceof Error ? error.message : String(error)}`, mark?.line, mark?.column, options.json ? 'sintaxis-json' : 'sintaxis-yaml')],
             localFiles: new Set()
         };
     }

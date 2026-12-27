@@ -73,6 +73,18 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
         }
     });
 
+    test('preserves diagnostic codes and distinguishes unknown locations', async () => {
+        const yamlError = await validate('openapi: [');
+        assert.strictEqual(yamlError.issues[0].code, 'sintaxis-yaml');
+        assert.strictEqual(yamlError.issues[0].hasLocation, true);
+        const jsonError = await validate('{"openapi":', { json: true });
+        assert.strictEqual(jsonError.issues[0].code, 'sintaxis-json');
+        assert.strictEqual(jsonError.issues[0].hasLocation, false);
+        const structuralError = await validate('openapi: 3.0.3\ninfo:\n  title: Mascotas\npaths: {}');
+        assert.ok(structuralError.issues[0].code);
+        assert.strictEqual(structuralError.issues[0].hasLocation, true);
+    });
+
     test('limits the main document by UTF-8 bytes before parsing', async () => {
         const { maxDocumentBytes } = await import('../openapi.mjs');
         const atLimit = await validate(' '.repeat(maxDocumentBytes), { json: true });

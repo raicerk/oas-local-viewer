@@ -167,7 +167,20 @@ function spec(title) {
 function startWebview(panel) {
     const match = panel.webview.html.match(/<script nonce="[^"]+">\s*([\s\S]*?)<\/script>/);
     assert.ok(match);
-    const banner = { style: {}, textContent: '' };
+    const element = () => ({
+        style: {}, children: [], value: '',
+        set textContent(value) { this.value = value; this.children = []; },
+        get textContent() { return this.value + this.children.map(child => child.textContent).join(''); },
+        appendChild(child) { this.children.push(child); },
+        replaceChildren() { this.children = []; this.value = ''; }
+    });
+    const banner = element();
+    const summary = element();
+    const rows = element();
+    banner.appendChild(summary);
+    banner.appendChild(rows);
+    const unavailable = element();
+    const status = element();
     const container = { style: {}, contains: () => false };
     const specs = [];
     const ui = { specActions: { updateJsonSpec: value => specs.push(value) }, initOAuth() {} };
@@ -177,12 +190,19 @@ function startWebview(panel) {
     }
     SwaggerUIBundle.presets = { apis: {} };
     vm.runInNewContext(match[1], {
-        document: { getElementById: id => id === 'error-banner' ? banner : container, hasFocus: () => false },
+        document: {
+            getElementById: id => ({
+                'error-banner': banner, 'issue-summary': summary, 'issue-rows': rows,
+                'preview-unavailable': unavailable, 'validation-status': status, 'swagger-ui': container
+            })[id],
+            createElement: element,
+            hasFocus: () => false
+        },
         window: { addEventListener: (_event, handler) => { panel.onMessage = handler; } },
         acquireVsCodeApi: () => ({ postMessage: message => panel.onDidReceiveMessage(message) }),
         SwaggerUIBundle
     });
-    return { banner, container, specs };
+    return { banner, summary, rows, unavailable, status, container, specs };
 }
 
 async function waitFor(predicate) {
@@ -400,6 +420,45 @@ test('actualiza cambios sin guardar, muestra errores y se recupera', async t => 
     await waitFor(() => view.specs.at(-1).info.title === 'Corregido');
     assert.equal(view.banner.style.display, 'none');
     assert.equal(view.container.style.display, '');
+});
+
+test('muestra todos los diagnósticos con archivo, línea y código', async t => {
+    const h = createHarness(t);
+    const doc = document('api.yaml', `openapi: 3.0.3
+info:
+  title: Mascotas
+paths:
+  /pets:
+    get:
+      summary: Lista
+  /cats:
+    get:
+      summary: Lista
+`);
+    h.setEditor(doc);
+    h.open();
+    const [panel] = h.panels;
+    const view = startWebview(panel);
+    await waitFor(() => view.rows.children.length === 3);
+    const message = panel.messages.at(-1);
+    assert.equal(message.type, 'validationError');
+    assert.equal(message.issues.length, 3);
+    assert.equal(message.issues[0].file, 'api.yaml');
+    assert.equal(message.issues[0].line, 2);
+    assert.ok(message.issues[0].code);
+    assert.match(view.summary.textContent, /3 errores/);
+    assert.equal(view.container.style.display, 'none');
+});
+
+test('no inventa una línea cuando el analizador no la proporciona', async t => {
+    const h = createHarness(t);
+    h.setEditor(document('api.json', '{"openapi":'));
+    h.open();
+    const [panel] = h.panels;
+    const view = startWebview(panel);
+    await waitFor(() => view.rows.children.length === 1);
+    assert.equal(panel.messages.at(-1).issues[0].line, null);
+    assert.equal(view.rows.children[0].children[2].textContent, '—');
 });
 
 test('espera al webview, reutiliza el panel y sigue solo el documento seleccionado', async t => {

@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publicar la revisión de master después de aprobar las pruebas'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,6 +23,7 @@ jobs:
         vscode: ['1.150.0', 'stable']
     env:
       OAS_TEST_VSCODE_VERSION: ${{ matrix.vscode }}
+      HUSKY: '0'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -40,6 +46,9 @@ jobs:
               'extension/package.json',
               'extension/readme.md',
               'extension/LICENSE.txt',
+              'extension/images/icon.png',
+              'extension/images/vista-previa.png',
+              'extension/images/validacion.png',
               'extension/dist/extension.js',
               'extension/dist/THIRD_PARTY_NOTICES.txt',
               'extension/node_modules/swagger-ui-dist/swagger-ui-bundle.js',
@@ -55,3 +64,65 @@ jobs:
           } finally {
             $archive.Dispose()
           }
+
+  release:
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+    concurrency:
+      group: oas-release-master
+      queue: max
+    env:
+      HUSKY: '0'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Check master has not advanced
+        shell: pwsh
+        run: |
+          $remote = git ls-remote origin refs/heads/master
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (($remote -split '\s+')[0] -ne $env:GITHUB_SHA) {
+            throw 'master avanzó durante las pruebas. No se publicará una revisión distinta de la probada.'
+          }
+      - name: Set next version
+        id: version
+        shell: pwsh
+        run: |
+          $version = node .github\scripts\release-version.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm version $version --no-git-tag-version --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Package release
+        shell: pwsh
+        run: npm run package:vsix -- --out "$env:RUNNER_TEMP\oas-local-preview-${{ steps.version.outputs.version }}.vsix"
+      - name: Commit and tag version
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          git commit -m "chore(release): v${{ steps.version.outputs.version }} [skip ci]" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git tag "v${{ steps.version.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push --atomic origin HEAD:refs/heads/master "refs/tags/v${{ steps.version.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publish GitHub release
+        shell: pwsh
+        run: gh release create "v${{ steps.version.outputs.version }}" "$env:RUNNER_TEMP\oas-local-preview-${{ steps.version.outputs.version }}.vsix" --verify-tag --generate-notes
+      - name: Publish to VS Code Marketplace
+        shell: pwsh
+        run: npm exec -- vsce publish --oidc --packagePath "$env:RUNNER_TEMP\oas-local-preview-${{ steps.version.outputs.version }}.vsix"

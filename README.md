@@ -1,13 +1,28 @@
-# OAS Local Preview
+# OAS Local Preview — OpenAPI y Swagger UI en VS Code
 
-Extensión de Visual Studio Code para visualizar una especificación OpenAPI local
-con Swagger UI mientras se edita. Lee el contenido del editor, incluido el que
-todavía no se ha guardado, y muestra la vista previa en un panel lateral. Los
-archivos de Swagger UI se incluyen en la extensión: no se necesita un servidor
-local ni descargar la interfaz desde una CDN.
+Visualiza documentación **OpenAPI (OAS)** mientras editas archivos YAML o JSON.
+OAS Local Preview abre **Swagger UI** junto al código y actualiza la vista con
+los cambios, incluso antes de guardar. La interfaz se incluye en la extensión:
+no necesitas iniciar un servidor local ni descargar Swagger UI desde una CDN.
 
-> Estado: prototipo, versión 0.0.1. Dispone de pruebas automatizadas, pero aún
-> requiere mejoras y validación antes de considerarla lista para producción.
+![Editor de VS Code con una especificación OpenAPI YAML a la izquierda y su vista Swagger UI con operaciones GET y POST a la derecha](images/vista-previa.png)
+
+### Características
+
+- **Vista previa en vivo:** edita el documento y observa la documentación en
+  un panel lateral reutilizable.
+- **YAML y JSON:** abre especificaciones OpenAPI 3.0.x y 3.1.x; la compatibilidad
+  con 3.1 tiene las [limitaciones conocidas](#alcance-y-precauciones) indicadas abajo.
+- **Diagnósticos:** consulta errores y advertencias en una tabla con gravedad,
+  archivo, línea, código y mensaje, y en el panel **Problemas** de VS Code.
+- **Referencias locales y HTTPS:** utiliza archivos locales dentro de los
+  límites del espacio de trabajo; las URL externas requieren tu aprobación.
+- **Swagger UI integrado:** explora operaciones y, si tu API está disponible,
+  utiliza **Try it out** y los mecanismos de autorización admitidos.
+
+> **English:** Preview local OpenAPI and Swagger documentation in VS Code.
+> Edit YAML or JSON with a live Swagger UI preview and diagnostics. OpenAPI 3.1
+> has limitations described below. The extension's command is in Spanish.
 
 ## Requisitos
 
@@ -16,7 +31,19 @@ local ni descargar la interfaz desde una CDN.
 - Para compilar o contribuir: Node.js 24.11.1 o posterior y npm. Se verificó la
   compilación con Node.js 24.11.1 y npm 11.6.2.
 
-## Instalación local
+## Instalación
+
+### Desde VS Code Marketplace
+
+Cuando la extensión esté publicada, abre **Extensiones** (`Ctrl+Shift+X` /
+`Cmd+Shift+X`), busca **OAS Local Preview**, comprueba que el publicador sea
+`raicerk` y selecciona **Instalar**. También podrás ejecutar:
+
+```shell
+code --install-extension raicerk.oas-local-preview
+```
+
+### Desde un VSIX
 
 Si ya tienes un archivo VSIX compatible, en VS Code abre la vista **Extensiones**,
 selecciona el menú `...`, elige **Instalar desde VSIX...** y selecciona el archivo.
@@ -26,7 +53,7 @@ También puedes usar:
 code --install-extension .\oas-local-preview-0.0.1.vsix
 ```
 
-Para generar el VSIX desde el código fuente:
+Para generar el VSIX desde el código fuente, por ejemplo con la versión 0.0.1:
 
 ```powershell
 npm ci
@@ -41,34 +68,88 @@ con el mismo nombre puede sobrescribir el anterior. El script usa
 los metadatos del repositorio configurado en `package.json`. La licencia MIT
 se incluye en el paquete.
 
-## Uso
+## Inicio rápido
 
-1. Abre en el editor un archivo `.yaml`, `.yml` o `.json` con una
-   especificación OpenAPI 3.0.x o 3.1.x.
-2. Pulsa el icono de vista previa en el título del editor o ejecuta desde la
+1. Crea o abre en el editor un archivo `.yaml`, `.yml` o `.json` con una
+   especificación OpenAPI 3.0.x o 3.1.x. Puedes usar el ejemplo siguiente.
+2. Con ese archivo activo, pulsa el icono de vista previa en el título del
+   editor o ejecuta desde la
    paleta de comandos (`Ctrl+Shift+P` / `Cmd+Shift+P`) **Previsualizar OpenAPI
    (Swagger UI)**.
-3. La vista se abre al lado del editor y recibe los cambios al escribir. Los
-   errores de sintaxis o validación aparecen en el panel y en **Problemas**;
-   corrígelos para recuperar la vista previa.
-4. Para visualizar otro documento, selecciónalo en el editor y ejecuta de nuevo
-   el comando. Existe un único panel de vista previa.
+3. Explora las operaciones en la vista lateral. Modifica el título o una
+   operación: la vista se actualiza sin necesidad de guardar.
+4. Si aparece un error, revisa la tabla y **Problemas**. Al corregirlo, la
+   vista se recupera. Para visualizar otro documento, selecciónalo y ejecuta
+   de nuevo el comando; se reutiliza el mismo panel.
 
-Ejemplo mínimo que puedes guardar como `api.yaml`:
+### Ejemplo: API de mascotas
+
+Guarda este contenido como `api.yaml` y abre la vista previa:
 
 ```yaml
 openapi: 3.0.3
 info:
-  title: API de ejemplo
+  title: API de mascotas
+  description: Ejemplo de documentación local
   version: 1.0.0
 paths:
-  /saludo:
+  /mascotas:
     get:
-      summary: Obtener un saludo
+      summary: Lista las mascotas
       responses:
         '200':
-          description: Respuesta correcta
+          description: Lista de mascotas
+    post:
+      summary: Crea una mascota
+      responses:
+        '201':
+          description: Mascota creada
+  /mascotas/{id}:
+    get:
+      summary: Consulta una mascota
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Mascota encontrada
 ```
+
+El ejemplo describe una API, pero no inicia un servidor ni crea sus endpoints.
+**Try it out** envía solicitudes al servidor configurado en la especificación;
+úsalo solo con una API disponible y confiable.
+
+### Ejemplo: corregir errores
+
+En el ejemplo de mascotas, elimina los bloques `responses` de `get` y `post`
+bajo `/mascotas`. La tabla muestra ambos errores, sus líneas y la regla de
+validación; también aparecen en **Problemas**. Al restaurar los bloques,
+reaparece la vista previa. Los errores de sintaxis, por ejemplo `version: [`,
+se muestran de la misma forma.
+
+![Especificación YAML con dos errores y una tabla de diagnósticos sobre la vista previa](images/validacion.png)
+
+La columna **Archivo** identifica el documento o la referencia donde se detectó
+el problema. Las líneas se muestran desde 1; `—` indica que el analizador no
+proporcionó una ubicación o un código. Los códigos de validación son los que
+proporciona Redocly. Cuando hay errores, Swagger se oculta para no presentar
+una versión anterior como si fuera la actual; las advertencias no impiden
+mostrar la especificación.
+
+### Solución de problemas
+
+- **No aparece la vista:** activa un archivo YAML o JSON y vuelve a ejecutar
+  **Previsualizar OpenAPI (Swagger UI)** desde la paleta de comandos.
+- **Se muestra un error:** revisa la tabla o **Problemas** y corrige la sintaxis
+  o la estructura OpenAPI. Swagger 2.0 no está admitido.
+- **No se carga una referencia:** comprueba que el archivo local esté dentro de
+  los límites permitidos. Las referencias remotas necesitan HTTPS, un espacio
+  de trabajo confiable y aprobación para cada URL solicitada.
+- **Una operación no responde:** comprueba el servidor configurado, la red,
+  CORS y la autorización. La vista previa no implementa ni inicia tu API.
 
 ### Alcance y precauciones
 
@@ -182,19 +263,68 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
 - `src/test/webview.test.ts`: prueba de Swagger UI real, sus estilos y las
   actualizaciones del documento en el webview.
 - `package.json`: requisitos, comando, menú, dependencias y scripts.
+- `images/`: capturas para la ficha e icono de la extensión.
 - `esbuild.js`: compilación de la extensión.
 - `.vscode/`: configuración de depuración y tareas de desarrollo.
 - `.github/workflows/ci.yml`: pruebas en Windows y empaquetado automatizados.
+- `.github/scripts/release-version.cjs`: cálculo de la siguiente versión.
+- `.husky/pre-push`: comprobaciones locales antes de enviar cambios.
 - `LICENSE`: licencia MIT del proyecto.
 
+Para actualizar la presentación, sustituye las capturas de `images/` por
+imágenes de la extensión real sin datos personales. El icono editable está en
+`images/icon.svg`; exporta los cambios como `images/icon.png` de 256 × 256
+píxeles. El CI comprueba que el icono y las capturas estén en el VSIX.
+
 ### Integración continua
+
+`npm ci` instala Husky y configura el hook `pre-push`. Antes de cada push,
+este ejecuta `npm run test:unit`, incluidas la compilación, las pruebas
+independientes y las pruebas del cálculo de versiones. El push se cancela si
+fallan. Los hooks son locales y pueden desactivarse, por lo que no sustituyen
+al CI.
 
 El flujo de GitHub Actions instala las dependencias con `npm ci`, ejecuta
 `npm test` con VS Code 1.150.0 y con la versión estable, audita las dependencias
 de producción y desarrollo, y comprueba el contenido de un VSIX temporal.
 Puede iniciarse mediante un push, un pull request o manualmente desde la pestaña
-**Actions** una vez que esté en el repositorio. El VSIX temporal no se publica
-como artefacto descargable.
+**Actions** una vez que esté en el repositorio.
+
+Después de un push a `master`, si ambas pruebas y la auditoría pasan, el CI
+calcula una nueva versión desde la última etiqueta `vX.Y.Z`: `feat:` aumenta
+minor; `!` en un encabezado convencional o `BREAKING CHANGE:` en el cuerpo
+aumenta major; cualquier otro cambio aumenta patch. Se aplica el incremento más
+alto de todos los commits desde la etiqueta. Sin etiquetas se consideran todos
+los commits existentes. La primera versión podría por tanto ser `0.1.0` o
+superior, según el historial. No se aplica una regla especial para versiones
+`0.x`.
+
+El CI genera el VSIX, crea un commit que actualiza `package.json` y
+`package-lock.json`, y envía el commit y la etiqueta juntos. Después crea una
+publicación de GitHub Releases y publica ese mismo VSIX en VS Code Marketplace.
+La publicación usa Trusted Publishing mediante OIDC, sin guardar tokens de
+Marketplace. El job requiere permisos `contents: write` e `id-token: write`,
+una política de confianza para `raicerk/oas-local-viewer` y `ci.yml`, y que las
+reglas de `master` permitan el push del token de Actions. El commit generado no
+inicia otro flujo con el token predeterminado de GitHub.
+
+**Pushes simultáneos:** si `master` cambia mientras se prueban los commits, el
+job de publicación falla en lugar de publicar código no probado. No se garantiza
+una versión por cada push concurrente: espera a que termine el flujo antes de
+enviar el siguiente. Para recuperar un flujo fallido, inicia **CI** manualmente
+en `master` con `publish` activado; se volverán a ejecutar las pruebas antes de
+publicar los cambios pendientes. Una ejecución manual sin `publish` o un pull
+request solo ejecuta las comprobaciones.
+
+Si falla una publicación después de enviar el commit y la etiqueta, no
+incrementes otra vez esa versión. Comprueba en Actions, GitHub Releases y
+Marketplace qué pasos llegaron a completarse. Si falta GitHub Release, desde
+una copia limpia de la etiqueta ejecuta las pruebas, genera el VSIX y crea la
+publicación con `gh release create vX.Y.Z <archivo.vsix> --verify-tag
+--generate-notes`. Si falta Marketplace, descarga el VSIX de esa versión desde
+GitHub Releases y súbelo mediante el portal del publicador. Verifica primero
+si Marketplace ya recibió la versión: un error de conexión no garantiza que la
+publicación haya fallado.
 Para seleccionar una versión concreta localmente en PowerShell:
 
 ```powershell
@@ -233,7 +363,8 @@ Para `authorizationCode` se prueban por separado el puente de VS Code con
 retornos simulados y el intercambio PKCE con Swagger UI y un servidor simulado;
 no se abre un navegador externo ni se prueba un proveedor real.
 También se comprueban el límite de lectura de referencias y el foco del teclado
-cuando aparece un error. Se ejecuta axe-core con reglas WCAG 2 A/AA y 2.1 A/AA
+cuando aparece un error y la tabla de diagnósticos, incluidos múltiples
+problemas y advertencias. Se ejecuta axe-core con reglas WCAG 2 A/AA y 2.1 A/AA
 en la vista, una operación expandida, el diálogo de autorización y con colores
 forzados emulados; esto no sustituye pruebas con lector de pantalla ni alto
 contraste en los sistemas objetivo.
@@ -251,10 +382,10 @@ Al abrir otro documento reutiliza el panel y actualiza su título. Las
 actualizaciones y los errores de validación llevan una revisión para descartar
 mensajes antiguos; si falla la entrega vigente, VS Code muestra un error. La
 vista se oculta mientras hay un error para no confundirla con el documento activo.
-El script integrado usa un nonce en la política de contenido y el aviso de
-error se anuncia como alerta para tecnologías de asistencia. Si el foco está en
-la vista cuando aparece un error, pasa al aviso; si está en el editor, no se
-desplaza a la vista.
+El script integrado usa un nonce en la política de contenido y la tabla de
+problemas se anuncia como alerta para tecnologías de asistencia. Si el foco
+está en la vista cuando aparece un error, pasa a la tabla; si está en el editor,
+no se desplaza a la vista.
 
 ## Licencia
 
@@ -289,24 +420,22 @@ Para contribuir, instala las dependencias, crea una rama, implementa un cambio
 acotado con pruebas pertinentes y ejecuta `npm run compile` y `npm test`. Abre
 una solicitud de cambios describiendo el comportamiento y cómo lo verificaste.
 
-Completar los pendientes es una base para una versión candidata, no una garantía
-automática de producción. Antes de liberarla, valida el VSIX en los entornos
-objetivo, revisa seguridad y dependencias, automatiza las pruebas y acuerda
-criterios de aceptación y soporte con el equipo responsable.
+Estas prioridades recogen mejoras y validaciones para futuras versiones. Antes de
+publicar, revisa las limitaciones conocidas, el VSIX y el resultado del CI.
 
 ### Preparación para Marketplace
 
 La extensión aún no se ha publicado. Antes de hacerlo:
 
-1. Crea o confirma que controlas el publicador `raicerk` configurado en
-   `package.json`; modifica ese identificador si vas a usar otro.
-2. Sube los cambios al repositorio y comprueba el CI allí.
-3. Resuelve los pendientes de compatibilidad y validación, revisa la versión y
-   vuelve a generar y comprobar el VSIX.
-4. Publica el VSIX desde el portal de administración de Marketplace o configura
-   publicación de confianza con GitHub Actions según la
-   [documentación oficial](https://code.visualstudio.com/api/working-with-extensions/publishing-extension).
-   No compartas tokens ni credenciales en el repositorio ni en conversaciones.
+1. Confirma que controlas el publicador `raicerk` configurado en `package.json`
+   y que su política Trusted Publishing permite el repositorio y `ci.yml`.
+2. Revisa las limitaciones y validaciones pendientes y comprueba el VSIX.
+3. Sube los cambios al repositorio y comprueba el CI allí. Un push a `master`
+   intentará publicar automáticamente después de las pruebas.
+
+Consulta la [documentación oficial](https://code.visualstudio.com/api/working-with-extensions/publishing-extension)
+para configurar Trusted Publishing. No compartas tokens ni credenciales en el
+repositorio ni en conversaciones.
 
 ### Comprobación manual del VSIX
 

@@ -111,6 +111,9 @@ suite('Swagger UI webview', () => {
         await frame.locator('.dialog-ux input').first().waitFor({ state: 'visible', timeout: 5000 });
         assert.deepStrictEqual(await checkAccessibility(), []);
         await frame.getByRole('button', { name: 'Close', exact: true }).first().click();
+        await replaceText('info: [');
+        await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
+        assert.deepStrictEqual(await checkAccessibility(), []);
         try {
             await frame.page().emulateMedia({ forcedColors: 'active' });
             assert.strictEqual(await frame.evaluate(() => matchMedia('(forced-colors: active)').matches), true);
@@ -118,6 +121,48 @@ suite('Swagger UI webview', () => {
         } finally {
             await frame.page().emulateMedia({ forcedColors: null });
         }
+    });
+
+    test('renders diagnostic rows safely, preserves warnings and recovers', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-issues-'));
+        const file = path.join(directory, 'api.json');
+        const spec = { openapi: '3.0.3', info: { title: 'Issues API', version: '1.0.0' }, paths: {} };
+        await fs.writeFile(file, JSON.stringify(spec));
+        textDocument = await vscode.workspace.openTextDocument(file);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        const frame = await waitForSwagger();
+        await frame.evaluate(value => window.postMessage({
+            type: 'updateSpec', revision: 100000, documentGeneration: 1, spec: value,
+            issues: [{ severity: 'warn', file: 'referencia.yaml', line: null, code: '—', message: 'Advertencia de ejemplo' }]
+        }, '*'), spec);
+        await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
+        assert.match(await frame.locator('#issue-summary').innerText(), /1 advertencia/);
+        assert.match(await frame.locator('#issue-rows').innerText(), /referencia\.yaml\s+—/);
+        assert.strictEqual(await frame.locator('#swagger-ui').isVisible(), true);
+        assert.strictEqual(await frame.locator('#preview-unavailable').isVisible(), false);
+        await frame.evaluate(() => window.postMessage({
+            type: 'validationError', revision: 100001,
+            issues: [
+                { severity: 'error', file: 'api.yaml', line: 12, code: 'sintaxis-yaml', message: '<img src=x onerror=alert(1)>' },
+                { severity: 'error', file: 'ref.yaml', line: 25, code: 'spec', message: 'Falta responses' }
+            ]
+        }, '*'));
+        await frame.getByText('Falta responses', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+        assert.strictEqual(await frame.locator('#issue-rows tr').count(), 2);
+        assert.match(await frame.locator('#issue-summary').innerText(), /2 errores/);
+        assert.match(await frame.locator('#issue-rows').innerText(), /api\.yaml\s+12\s+sintaxis-yaml/);
+        assert.strictEqual(await frame.locator('#issue-rows img').count(), 0);
+        assert.strictEqual(await frame.locator('#swagger-ui').isVisible(), false);
+        assert.strictEqual(await frame.locator('#preview-unavailable').isVisible(), true);
+        await frame.evaluate(value => window.postMessage({
+            type: 'updateSpec', revision: 100002, documentGeneration: 1, spec: value, issues: []
+        }, '*'), spec);
+        await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 5000 });
+        assert.strictEqual(await frame.locator('#swagger-ui').isVisible(), true);
     });
 
     test('renders referenced OpenAPI 3.1 response schemas', async () => {
@@ -264,7 +309,7 @@ paths:
         assert.deepStrictEqual(identifierRequests, []);
         await frame.evaluate(() => {
             window.dispatchEvent(new MessageEvent('message', {
-                data: { type: 'validationError', message: 'error anterior', revision: 1 }
+                data: { type: 'validationError', issues: [], revision: 1 }
             }));
         });
         assert.strictEqual(await frame.locator('#error-banner').isVisible(), false);
@@ -312,6 +357,7 @@ components:
         edit.replace(referencedDocument.uri, new vscode.Range(0, 0, referencedDocument.lineCount, 0), 'type: [\n');
         assert.strictEqual(await vscode.workspace.applyEdit(edit), true);
         await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
+        assert.match(await frame.locator('#issue-rows').innerText(), /name\.yaml/);
         assert.ok(vscode.languages.getDiagnostics(referencedDocument.uri).some(item =>
             item.source === 'OAS Local Preview'
         ));
@@ -590,7 +636,7 @@ components:
                     body: '{"access_token":"synthetic-pkce-token","token_type":"Bearer"}'
                 });
             });
-            await child.setContent('<!DOCTYPE html><div id="error-banner"></div><div id="swagger-ui"></div>');
+            await child.setContent('<!DOCTYPE html><div id="error-banner"></div><div id="issue-summary"></div><div id="issue-rows"></div><div id="preview-unavailable"></div><div id="validation-status"></div><div id="swagger-ui"></div>');
             await child.evaluate(`
                 window.oauthMessages = [];
                 window.acquireVsCodeApi = () => ({ postMessage: message => window.oauthMessages.push(message) });
@@ -598,7 +644,7 @@ components:
             await child.evaluate(await fs.readFile(require.resolve('swagger-ui-dist/swagger-ui-bundle.js'), 'utf8'));
             await child.evaluate(script);
             await child.evaluate(value => window.postMessage({
-                type: 'updateSpec', revision: 1, documentGeneration: 1, spec: value
+                type: 'updateSpec', revision: 1, documentGeneration: 1, spec: value, issues: []
             }, '*'), spec);
             await child.locator('.swagger-ui .info .title').waitFor({ state: 'visible', timeout: 5000 });
             await child.locator('.auth-wrapper .authorize').click();

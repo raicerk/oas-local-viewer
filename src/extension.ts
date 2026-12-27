@@ -7,6 +7,14 @@ import type { ValidationIssue } from './openapi.mjs' with { 'resolution-mode': '
 // Obtiene la ruta real en disco de los assets de swagger-ui-dist
 const swaggerUiDistPath = path.dirname(require.resolve('swagger-ui-dist/package.json'));
 
+interface PreviewIssue {
+    file: string;
+    line: number | null;
+    code: string;
+    message: string;
+    severity: 'error' | 'warn';
+}
+
 export function activate(context: vscode.ExtensionContext) {
     let currentPanel: vscode.WebviewPanel | undefined = undefined;
     let activeDoc: vscode.TextDocument | undefined = undefined;
@@ -27,8 +35,9 @@ export function activate(context: vscode.ExtensionContext) {
 
     function sendMessage(
         panel: vscode.WebviewPanel,
-        message: { type: 'updateSpec'; spec: object; revision: number; documentGeneration: number }
-            | { type: 'validationError'; message: string; revision: number }
+        message: { type: 'updateSpec'; spec: object; issues: PreviewIssue[]; revision: number; documentGeneration: number }
+            | { type: 'validationError'; issues: PreviewIssue[]; revision: number }
+            | { type: 'validationPending'; revision: number }
     ) {
         const reportFailure = (error?: unknown) => {
             if (currentPanel === panel && revision === message.revision) {
@@ -76,12 +85,50 @@ export function activate(context: vscode.ExtensionContext) {
                 problem.severity === 'error' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning
             );
             diagnostic.source = 'OAS Local Preview';
+            diagnostic.code = problem.code;
             entry.diagnostics.push(diagnostic);
             byUri.set(uri.toString(), entry);
         }
         for (const entry of byUri.values()) {
             diagnostics.set(entry.uri, entry.diagnostics);
         }
+    }
+
+    function previewIssues(document: vscode.TextDocument, issues: ValidationIssue[]): PreviewIssue[] {
+        return issues.map(problem => {
+            let file: string;
+            if (/^https:\/\//i.test(problem.file)) {
+                const url = new URL(problem.file);
+                const hasQuery = Boolean(url.search);
+                url.search = '';
+                url.hash = '';
+                file = `${url.href}${hasQuery ? '?[parámetros ocultos]' : ''}`;
+            } else if (document.uri.scheme === 'file') {
+                file = path.relative(path.dirname(document.uri.fsPath), problem.file) || path.basename(problem.file);
+            } else {
+                file = path.basename(problem.file);
+            }
+            return {
+                file,
+                line: problem.hasLocation ? problem.line + 1 : null,
+                code: problem.code || '—',
+                message: problem.message,
+                severity: problem.severity
+            };
+        });
+    }
+
+    function generalIssue(document: vscode.TextDocument, message: string): ValidationIssue {
+        return {
+            file: document.uri.fsPath,
+            line: 0,
+            column: 0,
+            endLine: 0,
+            endColumn: 1,
+            severity: 'error',
+            hasLocation: false,
+            message
+        };
     }
 
     function approveReference(url: string): Promise<boolean> {
@@ -139,16 +186,9 @@ export function activate(context: vscode.ExtensionContext) {
                     if (length > maxDocumentBytes) {
                         const message = 'El documento OpenAPI supera el límite de 5 MiB.';
                         clearWatchers();
-                        publishDiagnostics(document, [{
-                            file: document.uri.fsPath,
-                            line: 0,
-                            column: 0,
-                            endLine: 0,
-                            endColumn: 1,
-                            severity: 'error',
-                            message
-                        }]);
-                        sendMessage(panel, { type: 'validationError', message, revision: currentRevision });
+                        const issues = [generalIssue(document, message)];
+                        publishDiagnostics(document, issues);
+                        sendMessage(panel, { type: 'validationError', issues: previewIssues(document, issues), revision: currentRevision });
                         return;
                     }
                     const text = document.getText();
@@ -184,28 +224,25 @@ export function activate(context: vscode.ExtensionContext) {
                     publishDiagnostics(document, result.issues);
                     if (result.spec) {
                         sendMessage(panel, {
-                            type: 'updateSpec', spec: result.spec, revision: currentRevision,
+                            type: 'updateSpec', spec: result.spec, issues: previewIssues(document, result.issues), revision: currentRevision,
                             documentGeneration: currentDocumentGeneration
                         });
                     } else {
-                        const message = result.issues[0]?.message ?? 'No se pudo validar la especificación.';
-                        sendMessage(panel, { type: 'validationError', message, revision: currentRevision });
+                        const issues = result.issues.length ? result.issues :
+                            [generalIssue(document, 'No se pudo validar la especificación.')];
+                        if (!result.issues.length) {
+                            publishDiagnostics(document, issues);
+                        }
+                        sendMessage(panel, { type: 'validationError', issues: previewIssues(document, issues), revision: currentRevision });
                     }
                 } catch (error: unknown) {
                     if (!isCurrent()) {
                         return;
                     }
                     const message = `No se pudo validar OpenAPI: ${error instanceof Error ? error.message : String(error)}`;
-                    publishDiagnostics(document, [{
-                        file: document.uri.fsPath,
-                        line: 0,
-                        column: 0,
-                        endLine: 0,
-                        endColumn: 1,
-                        severity: 'error',
-                        message
-                    }]);
-                    sendMessage(panel, { type: 'validationError', message, revision: currentRevision });
+                    const issues = [generalIssue(document, message)];
+                    publishDiagnostics(document, issues);
+                    sendMessage(panel, { type: 'validationError', issues: previewIssues(document, issues), revision: currentRevision });
                 }
             })();
         }, immediate ? 0 : 200);
@@ -233,7 +270,7 @@ export function activate(context: vscode.ExtensionContext) {
             currentPanel.title = `Swagger: ${path.basename(editor.document.fileName)}`;
             currentPanel.reveal(vscode.ViewColumn.Beside);
             if (webviewReady) {
-                sendMessage(currentPanel, { type: 'validationError', message: 'Validando OpenAPI...', revision: ++revision });
+                sendMessage(currentPanel, { type: 'validationPending', revision: ++revision });
                 scheduleValidation(currentPanel, activeDoc, true);
             }
         } else {
@@ -344,20 +381,67 @@ function getWebviewContent(
         .swagger-ui .scheme-container .btn.authorize svg { color: #176d43; }
         #error-banner {
             display: none;
-            background: #ffeef0;
-            color: #b31d28;
-            padding: 8px 16px;
-            font-family: monospace;
-            font-size: 12px;
-            border-bottom: 1px solid #fdaeb7;
+            margin: 16px;
+            border: 1px solid #c6d1de;
+            border-radius: 6px;
+            background: #fff;
+            color: #263648;
+            font: 14px/1.4 Arial, sans-serif;
             position: sticky;
             top: 0;
             z-index: 9999;
         }
+        #error-banner:focus, #validation-status:focus { outline: 2px solid #005fb8; outline-offset: -2px; }
+        .issues-heading {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px 12px;
+            padding: 12px 14px;
+            border-bottom: 1px solid #c6d1de;
+            background: #f4f7fa;
+        }
+        .issues-heading h2 { margin: 0; font-size: 16px; }
+        #issue-summary { font-weight: bold; }
+        .issues-scroll { max-height: 240px; overflow: auto; }
+        .issues-table { border-collapse: collapse; width: 100%; }
+        .issues-table th, .issues-table td {
+            padding: 8px 12px;
+            border-bottom: 1px solid #dce3eb;
+            text-align: left;
+            vertical-align: top;
+        }
+        .issues-table th { background: #f4f7fa; }
+        .issues-table td { overflow-wrap: anywhere; }
+        .issue-error { color: #a71925; font-weight: bold; }
+        .issue-warn { color: #795300; font-weight: bold; }
+        .issue-error::before, .issue-warn::before { content: '● '; }
+        #preview-unavailable { margin: 0; padding: 10px 14px; }
+        #validation-status { display: none; padding: 12px 16px; font: 14px Arial, sans-serif; }
+        @media (forced-colors: active) {
+            #error-banner, .issues-heading, .issues-table th, .issues-table td { border-color: CanvasText; }
+            .issue-error, .issue-warn { color: CanvasText; }
+        }
     </style>
 </head>
 <body>
-    <div id="error-banner" role="alert" aria-live="assertive" tabindex="-1"></div>
+    <section id="error-banner" role="alert" aria-live="assertive" tabindex="-1">
+        <div class="issues-heading">
+            <h2>Problemas de OpenAPI</h2>
+            <span id="issue-summary"></span>
+        </div>
+        <div class="issues-scroll">
+            <table class="issues-table" aria-label="Lista de problemas de OpenAPI">
+                <thead><tr>
+                    <th scope="col">Gravedad</th><th scope="col">Archivo</th><th scope="col">Línea</th>
+                    <th scope="col">Código</th><th scope="col">Mensaje</th>
+                </tr></thead>
+                <tbody id="issue-rows"></tbody>
+            </table>
+        </div>
+        <p id="preview-unavailable">La vista de Swagger no está disponible hasta corregir los errores.</p>
+    </section>
+    <div id="validation-status" role="status" aria-live="polite" tabindex="-1">Validando OpenAPI...</div>
     <div id="swagger-ui"></div>
 
     <script src="${bundleJsUri}"></script>
@@ -369,7 +453,38 @@ function getWebviewContent(
         let pendingOAuth = null;
         const vscode = acquireVsCodeApi();
         const errorBanner = document.getElementById('error-banner');
+        const issueSummary = document.getElementById('issue-summary');
+        const issueRows = document.getElementById('issue-rows');
+        const previewUnavailable = document.getElementById('preview-unavailable');
+        const validationStatus = document.getElementById('validation-status');
         const swaggerContainer = document.getElementById('swagger-ui');
+
+        function renderIssues(issues, blocking) {
+            issueRows.replaceChildren();
+            let errors = 0;
+            let warnings = 0;
+            for (const issue of issues) {
+                const row = document.createElement('tr');
+                const severity = document.createElement('td');
+                const isError = issue.severity === 'error';
+                if (isError) errors++; else warnings++;
+                severity.className = isError ? 'issue-error' : 'issue-warn';
+                severity.textContent = isError ? 'Error' : 'Advertencia';
+                row.appendChild(severity);
+                for (const value of [issue.file, issue.line === null ? '—' : String(issue.line), issue.code, issue.message]) {
+                    const cell = document.createElement('td');
+                    cell.textContent = value;
+                    row.appendChild(cell);
+                }
+                issueRows.appendChild(row);
+            }
+            const counts = [];
+            if (errors) counts.push(errors + (errors === 1 ? ' error' : ' errores'));
+            if (warnings) counts.push(warnings + (warnings === 1 ? ' advertencia' : ' advertencias'));
+            issueSummary.textContent = counts.join(' · ');
+            previewUnavailable.style.display = blocking ? 'block' : 'none';
+            errorBanner.style.display = issues.length ? 'block' : 'none';
+        }
 
         window.addEventListener('message', event => {
             const message = event.data;
@@ -385,14 +500,16 @@ function getWebviewContent(
                 }
                 return;
             }
-            if (!message || (message.type !== 'updateSpec' && message.type !== 'validationError') ||
+            if (!message || (message.type !== 'updateSpec' && message.type !== 'validationError' && message.type !== 'validationPending') ||
+                (message.type !== 'validationPending' && !Array.isArray(message.issues)) ||
                 !Number.isSafeInteger(message.revision) || message.revision <= lastRevision) {
                 return;
             }
             lastRevision = message.revision;
 
             if (message.type === 'updateSpec' && message.spec && Number.isSafeInteger(message.documentGeneration)) {
-                errorBanner.style.display = 'none';
+                validationStatus.style.display = 'none';
+                renderIssues(message.issues, false);
                 swaggerContainer.style.display = '';
                 if (!ui || currentDocumentGeneration !== message.documentGeneration) {
                     pendingOAuth = null;
@@ -452,12 +569,20 @@ function getWebviewContent(
                     ui.specActions.updateJsonSpec(message.spec);
                 }
             } else if (message.type === 'validationError') {
-                errorBanner.textContent = message.message;
-                errorBanner.style.display = 'block';
                 const moveFocus = document.hasFocus() && swaggerContainer.contains(document.activeElement);
+                validationStatus.style.display = 'none';
+                renderIssues(message.issues, true);
                 swaggerContainer.style.display = 'none';
                 if (moveFocus) {
                     errorBanner.focus();
+                }
+            } else if (message.type === 'validationPending') {
+                const moveFocus = document.hasFocus() && swaggerContainer.contains(document.activeElement);
+                errorBanner.style.display = 'none';
+                validationStatus.style.display = 'block';
+                swaggerContainer.style.display = 'none';
+                if (moveFocus) {
+                    validationStatus.focus();
                 }
             }
         });

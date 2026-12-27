@@ -1,7 +1,7 @@
 {
   "name": "oas-local-preview",
-  "displayName": "oas-local-preview",
-  "description": "Previsualizador local de OpenAPI con Swagger UI",
+  "displayName": "OAS Local Preview",
+  "description": "Vista previa local de OpenAPI (OAS) y Swagger UI para YAML y JSON, con actualización en vivo y validación.",
   "version": "0.0.1",
   "publisher": "raicerk",
   "author": "Juan Mora",
@@ -19,8 +19,34 @@
     "node": ">=24.11.1"
   },
   "categories": [
+    "Visualization",
     "Other"
   ],
+  "keywords": [
+    "openapi",
+    "oas",
+    "swagger",
+    "swagger ui",
+    "openapi 3",
+    "openapi 3.1",
+    "openapi viewer",
+    "openapi preview",
+    "swagger preview",
+    "api documentation",
+    "api viewer",
+    "api preview",
+    "rest api",
+    "yaml",
+    "json",
+    "live preview",
+    "local preview",
+    "api specification"
+  ],
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#17283c",
+    "theme": "dark"
+  },
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
@@ -48,6 +74,7 @@
     }
   },
   "scripts": {
+    "prepare": "husky",
     "vscode:prepublish": "npm run package",
     "compile": "npm run check-types && npm run lint && node esbuild.js",
     "watch": "npm-run-all -p watch:*",
@@ -60,8 +87,8 @@
     "pretest": "npm run compile-tests && npm run compile && npm run lint",
     "check-types": "tsc --noEmit",
     "lint": "eslint src",
-    "test:unit": "npm run compile && cd test && node --test extension.test.cjs",
-    "test": "cd test && node --test extension.test.cjs && cd .. && vscode-test"
+    "test:unit": "npm run compile && node --test test/extension.test.cjs test/release.test.cjs",
+    "test": "node --test test/extension.test.cjs test/release.test.cjs && vscode-test"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
@@ -74,6 +101,7 @@
     "axe-core": "^4.14.1",
     "esbuild": "^0.28.1",
     "eslint": "^10.5.0",
+    "husky": "^9.1.7",
     "npm-run-all": "^4.1.5",
     "playwright-core": "^1.66.1",
     "typescript": "^6.0.3",
