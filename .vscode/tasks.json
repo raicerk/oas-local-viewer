@@ -7,6 +7,7 @@
             "label": "watch",
             "dependsOn": [
                 "npm: watch:tsc",
+                "npm: watch:tools",
                 "npm: watch:esbuild"
             ],
             "presentation": {
@@ -42,6 +43,18 @@
                 "reveal": "never"
             }
         },
+		{
+		    "type": "npm",
+		    "script": "watch:tools",
+		    "group": "build",
+		    "problemMatcher": "$tsc-watch",
+		    "isBackground": true,
+		    "label": "npm: watch:tools",
+		    "presentation": {
+		        "group": "watch",
+		        "reveal": "never"
+		    }
+		},
 		{
 			"type": "npm",
 			"script": "watch-tests",

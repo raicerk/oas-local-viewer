@@ -1,27 +1,30 @@
 import typescriptEslint from "typescript-eslint";
 
-export default [{
-    files: ["**/*.ts"],
-}, {
-    plugins: {
-        "@typescript-eslint": typescriptEslint.plugin,
-    },
+const typeScriptFiles = ["**/*.{ts,mts,cts}"];
 
-    languageOptions: {
-        parser: typescriptEslint.parser,
-        ecmaVersion: 2022,
-        sourceType: "module",
+export default [
+    { ignores: ["dist/**", "out/**", ".vscode-test/**", "node_modules/**"] },
+    ...typescriptEslint.configs.recommended.map(config => ({
+        ...config,
+        files: typeScriptFiles,
+    })),
+    {
+        files: ["**/*.{js,mjs,cjs,ts,mts,cts}"],
+        languageOptions: { ecmaVersion: 2022 },
+        rules: {
+            curly: "error",
+            eqeqeq: "error",
+            "no-throw-literal": "error",
+            semi: "error",
+        },
     },
-
-    rules: {
-        "@typescript-eslint/naming-convention": ["warn", {
-            selector: "import",
-            format: ["camelCase", "PascalCase"],
-        }],
-
-        curly: "warn",
-        eqeqeq: "warn",
-        "no-throw-literal": "warn",
-        semi: "warn",
+    {
+        files: typeScriptFiles,
+        rules: {
+            "@typescript-eslint/naming-convention": ["error", {
+                selector: "import",
+                format: ["camelCase", "PascalCase"],
+            }],
+        },
     },
-}];
+];

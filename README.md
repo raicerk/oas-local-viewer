@@ -35,9 +35,10 @@ no necesitas iniciar un servidor local ni descargar Swagger UI desde una CDN.
 
 ### Desde VS Code Marketplace
 
-Cuando la extensión esté publicada, abre **Extensiones** (`Ctrl+Shift+X` /
-`Cmd+Shift+X`), busca **OAS Local Preview**, comprueba que el publicador sea
-`raicerk` y selecciona **Instalar**. También podrás ejecutar:
+Abre **Extensiones** (`Ctrl+Shift+X` / `Cmd+Shift+X`), busca **OAS Local Preview**,
+comprueba que el publicador sea `raicerk` y selecciona **Instalar**. También
+puedes abrir la [ficha de Marketplace](https://marketplace.visualstudio.com/items?itemName=raicerk.oas-local-preview)
+o ejecutar:
 
 ```shell
 code --install-extension raicerk.oas-local-preview
@@ -50,15 +51,15 @@ selecciona el menú `...`, elige **Instalar desde VSIX...** y selecciona el arch
 También puedes usar:
 
 ```powershell
-code --install-extension .\oas-local-preview-0.0.1.vsix
+code --install-extension .\oas-local-preview-0.1.0.vsix
 ```
 
-Para generar el VSIX desde el código fuente, por ejemplo con la versión 0.0.1:
+Para generar el VSIX desde el código fuente, por ejemplo con la versión 0.1.0:
 
 ```powershell
 npm ci
 npm run package:vsix
-code --install-extension .\oas-local-preview-0.0.1.vsix
+code --install-extension .\oas-local-preview-0.1.0.vsix
 ```
 
 `vsce package` ejecuta la preparación de publicación definida en el proyecto,
@@ -238,8 +239,8 @@ Comandos disponibles:
 | --- | --- |
 | `npm run compile` | Comprueba tipos, ejecuta ESLint y compila con esbuild. |
 | `npm run watch` | Observa cambios y recompila y comprueba tipos. |
-| `npm run check-types` | Comprueba los tipos TypeScript. |
-| `npm run lint` | Ejecuta ESLint sobre `src`. |
+| `npm run check-types` | Comprueba los tipos de la extensión, los scripts y las pruebas TypeScript. |
+| `npm run lint` | Ejecuta ESLint sobre TypeScript, JavaScript, pruebas y scripts del proyecto; falla ante errores o advertencias. |
 | `npm run test:unit` | Compila y ejecuta las pruebas independientes de VS Code. |
 | `npm test` | Compila y ejecuta las pruebas independientes y las de integración en un host de VS Code; puede necesitar descargar VS Code y disponer de un entorno gráfico. |
 | `npm run package` | Genera la compilación optimizada; no crea por sí solo un VSIX. |
@@ -259,16 +260,21 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
 - `src/test/openapi.test.ts`: pruebas de validación y resolución de referencias.
 - `test/extension.test.cjs`: pruebas del flujo de la extensión con una API de
   VS Code y una interfaz Swagger simuladas.
+- `test/lint.test.mts`: comprueba que ESLint aplique reglas a TypeScript,
+  archivos `.mts` y scripts del proyecto.
+- `test/release.test.mts`: pruebas del cálculo y el script de versionado.
 - `src/test/extension.test.ts`: prueba de integración del ciclo de vida del
   panel en un host real de VS Code.
 - `src/test/webview.test.ts`: prueba de Swagger UI real, sus estilos y las
   actualizaciones del documento en el webview.
 - `package.json`: requisitos, comando, menú, dependencias y scripts.
 - `images/`: capturas para la ficha e icono de la extensión.
-- `esbuild.js`: compilación de la extensión.
+- `esbuild.mts`: compilación de la extensión.
+- `eslint.config.mjs`: reglas de ESLint y configuración de TypeScript.
+- `tsconfig.tools.json`: comprobación estricta de los scripts y pruebas TypeScript.
 - `.vscode/`: configuración de depuración y tareas de desarrollo.
 - `.github/workflows/ci.yml`: pruebas en Windows y empaquetado automatizados.
-- `.github/scripts/release-version.cjs`: cálculo de la siguiente versión.
+- `.github/scripts/release-version.mts`: cálculo de la siguiente versión.
 - `.husky/pre-push`: comprobaciones locales antes de enviar cambios.
 - `AGENTS.md`: instrucciones de contribución para agentes de código.
 - `LICENSE`: licencia MIT del proyecto.
@@ -297,9 +303,8 @@ calcula una nueva versión desde la última etiqueta `vX.Y.Z`: `feat:` aumenta
 minor; `!` en un encabezado convencional o `BREAKING CHANGE:` en el cuerpo
 aumenta major; cualquier otro cambio aumenta patch. Se aplica el incremento más
 alto de todos los commits desde la etiqueta. Sin etiquetas se consideran todos
-los commits existentes. La primera versión podría por tanto ser `0.1.0` o
-superior, según el historial. No se aplica una regla especial para versiones
-`0.x`.
+los commits existentes. La primera versión publicada fue `0.1.0`. No se aplica
+una regla especial para versiones `0.x`.
 
 El CI genera el VSIX, crea un commit que actualiza `package.json` y
 `package-lock.json`, y envía el commit y la etiqueta juntos. Después crea una
@@ -343,6 +348,19 @@ esto no garantiza todos los usos de esas herramientas. Revisa las versiones
 originales tras cada actualización, elimina las sustituciones cuando ya no
 sean necesarias y vuelve a ejecutar `npm ci`, `npm audit`, las pruebas y el
 empaquetado.
+
+ESLint usa las reglas recomendadas de `typescript-eslint` para los archivos
+TypeScript, incluidos `.mts`, y reglas comunes para los scripts JavaScript.
+`npm run compile`, las pruebas y el CI ejecutan el lint. TSLint no se utiliza
+porque está descontinuado.
+
+Los scripts de compilación y versionado y sus pruebas están escritos en
+TypeScript y se ejecutan directamente con la eliminación de tipos de Node.js
+24.11.1 o posterior. `npm run check-types` los verifica por separado de la
+extensión; ejecutar un archivo con Node no sustituye esa comprobación. El
+webview, el bundle de la extensión y sus dependencias siguen ejecutando
+JavaScript. La prueba independiente del puente de VS Code y las configuraciones
+de herramientas permanecen en JavaScript.
 
 ### Cobertura de pruebas
 
@@ -414,12 +432,12 @@ Prioridades pendientes:
    accesibilidad en los entornos objetivo, incluido lector de pantalla y alto
    contraste en Windows y macOS; verificar el retorno OAuth2 desde el navegador
    y proveedores reales, además de escenarios adicionales de permisos y fallos.
-5. **Distribución y mantenimiento (parcial):** comprobar el flujo de CI en el
-   repositorio con los cambios actuales y validar la publicación en Marketplace.
-   La auditoría
-   del 26 de diciembre de 2026 no informó vulnerabilidades después de las
-   sustituciones descritas en **Integración continua**; vuelve a auditar antes
-   de publicar.
+5. **Distribución y mantenimiento continuo:** la versión 0.1.0 se publicó en
+   [Marketplace](https://marketplace.visualstudio.com/items?itemName=raicerk.oas-local-preview)
+   y en [GitHub Releases](https://github.com/raicerk/oas-local-viewer/releases/tag/v0.1.0)
+   después de que el [CI](https://github.com/raicerk/oas-local-viewer/actions/runs/52155193100)
+   aprobara pruebas, auditoría y empaquetado. Para cada cambio, sigue comprobando
+   el CI y la publicación y revisa periódicamente las dependencias y sus alertas.
 
 Para contribuir, instala las dependencias, crea una rama, implementa un cambio
 acotado con pruebas pertinentes y ejecuta `npm run compile` y `npm test`. Abre
@@ -428,9 +446,9 @@ una solicitud de cambios describiendo el comportamiento y cómo lo verificaste.
 Estas prioridades recogen mejoras y validaciones para futuras versiones. Antes de
 publicar, revisa las limitaciones conocidas, el VSIX y el resultado del CI.
 
-### Preparación para Marketplace
+### Publicación en Marketplace
 
-La extensión aún no se ha publicado. Antes de hacerlo:
+La versión 0.1.0 ya está publicada. Antes de cada nueva publicación:
 
 1. Confirma que controlas el publicador `raicerk` configurado en `package.json`
    y que su política Trusted Publishing permite el repositorio y `ci.yml`.

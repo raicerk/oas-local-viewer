@@ -43,6 +43,10 @@
   axe-core; `test/`: pruebas independientes del host y del versionado.
 - `npm run compile`: tipos, ESLint y compilación; `npm run test:unit`: pruebas
   independientes; `npm test`: pruebas independientes y de integración.
+- Los scripts y pruebas `.mts` fuera de `src/` se comprueban con
+  `tsconfig.tools.json` y se ejecutan con Node.js 24.11.1 o posterior.
+- ESLint comprueba TypeScript, incluidos `.mts`, JavaScript, pruebas y scripts;
+  no se usa TSLint, que está descontinuado.
 - El CI ejecuta `npm test` en Windows con VS Code estable y 1.150.0, audita
   dependencias y verifica el contenido de un VSIX. Para seleccionar una versión
   localmente, usa `OAS_TEST_VSCODE_VERSION`; las pruebas de integración necesitan

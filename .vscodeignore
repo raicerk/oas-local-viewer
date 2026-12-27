@@ -11,11 +11,14 @@ test/**
 .gitignore
 AGENTS.md
 .yarnrc
-esbuild.js
+esbuild.mts
+tsconfig.tools.json
 vsc-extension-quickstart.md
 **/tsconfig.json
 **/eslint.config.mjs
 **/*.ts
+**/*.mts
+**/*.cts
 **/.vscode-test.*
 !node_modules/swagger-ui-dist/LICENSE
 !node_modules/swagger-ui-dist/NOTICE

@@ -1,14 +1,11 @@
-const esbuild = require("esbuild");
-const fs = require('node:fs');
-const path = require('node:path');
+import * as esbuild from 'esbuild';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
 
-/**
- * @type {import('esbuild').Plugin}
- */
-const esbuildProblemMatcherPlugin = {
+const esbuildProblemMatcherPlugin: esbuild.Plugin = {
 	name: 'esbuild-problem-matcher',
 
 	setup(build) {
@@ -18,14 +15,16 @@ const esbuildProblemMatcherPlugin = {
 		build.onEnd((result) => {
 			result.errors.forEach(({ text, location }) => {
 				console.error(`✘ [ERROR] ${text}`);
-				console.error(`    ${location.file}:${location.line}:${location.column}:`);
+				if (location) {
+					console.error(`    ${location.file}:${location.line}:${location.column}:`);
+				}
 			});
 			console.log('[watch] build finished');
 		});
 	},
 };
 
-const thirdPartyNoticesPlugin = {
+const thirdPartyNoticesPlugin: esbuild.Plugin = {
 	name: 'third-party-notices',
 	setup(build) {
 		build.onEnd(result => {
@@ -35,7 +34,7 @@ const thirdPartyNoticesPlugin = {
 			if (!result.metafile) {
 				throw new Error('No se generaron los metadatos de dependencias.');
 			}
-			const packages = new Map();
+			const packages = new Map<string, { directory: string; metadata: { license?: string } }>();
 			for (const input of Object.keys(result.metafile.inputs)) {
 				if (!input.startsWith('node_modules/')) {
 					continue;
@@ -45,7 +44,8 @@ const thirdPartyNoticesPlugin = {
 				while (directory !== process.cwd()) {
 					const manifest = path.join(directory, 'package.json');
 					if (fs.existsSync(manifest)) {
-						const metadata = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+						const metadata: { name?: string; version?: string; license?: string } =
+							JSON.parse(fs.readFileSync(manifest, 'utf8'));
 						if (metadata.name && metadata.version) {
 							packages.set(`${metadata.name}@${metadata.version}`, { directory, metadata });
 							found = true;
