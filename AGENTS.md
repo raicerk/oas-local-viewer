@@ -33,6 +33,8 @@
   y pruebas que justifiquen el cambio.
 - No publiques, hagas push ni crees versiones sin autorización del usuario.
   Un push a `master` puede activar una publicación automática.
+- Los asuntos de commits se publican en el changelog generado por CI; deben ser
+  descriptivos y no contener información sensible.
 
 ## Código y verificación
 

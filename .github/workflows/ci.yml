@@ -45,6 +45,7 @@ jobs:
             $required = @(
               'extension/package.json',
               'extension/readme.md',
+              'extension/changelog.md',
               'extension/LICENSE.txt',
               'extension/images/icon.png',
               'extension/images/vista-previa.png',
@@ -102,18 +103,35 @@ jobs:
         run: |
           $version = node .github\scripts\release-version.mts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node .github\scripts\update-changelog.mts $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm version $version --no-git-tag-version --ignore-scripts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "version=$version" >> $env:GITHUB_OUTPUT
       - name: Package release
         shell: pwsh
         run: npm run package:vsix -- --out "$env:RUNNER_TEMP\oas-local-preview-${{ steps.version.outputs.version }}.vsix"
+      - name: Verify release changelog
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $env:RUNNER_TEMP 'oas-local-preview-${{ steps.version.outputs.version }}.vsix'))
+          try {
+            $entry = $archive.GetEntry('extension/changelog.md')
+            if (-not $entry) { throw 'El VSIX no contiene el changelog.' }
+            $reader = [System.IO.StreamReader]::new($entry.Open())
+            try { $packaged = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            $expected = [System.IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE 'CHANGELOG.md'))
+            if ($packaged -cne $expected) { throw 'El changelog del VSIX no coincide con el de la versión.' }
+          } finally {
+            $archive.Dispose()
+          }
       - name: Commit and tag version
         shell: pwsh
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json
+          git add package.json package-lock.json CHANGELOG.md
           git commit -m "chore(release): v${{ steps.version.outputs.version }} [skip ci]" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git tag "v${{ steps.version.outputs.version }}"

@@ -32,17 +32,21 @@ export function nextVersion(current: string, messages: readonly string[]): strin
   return `${major}.${minor}.${patch + 1}`;
 }
 
-if (import.meta.main) {
-  const { version: current }: { version: string } = JSON.parse(
-    readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
-  );
+export function releaseMessages(current: string): string[] {
   const tags = execFileSync('git', ['tag', '--merged', 'HEAD', '--list', 'v*', '--sort=-version:refname'], { encoding: 'utf8' })
     .split(/\r?\n/).filter((tag) => /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag));
   if (tags.length && tags[0] !== `v${current}`) {
     throw new Error(`La última etiqueta ${tags[0]} no coincide con la versión ${current}.`);
   }
   const range = tags.length ? `${tags[0]}..HEAD` : 'HEAD';
-  const messages = execFileSync('git', ['log', '--format=%B%x00', range], { encoding: 'utf8' })
+  return execFileSync('git', ['log', '--format=%B%x00', range], { encoding: 'utf8' })
     .split('\0').map((message) => message.trim()).filter(Boolean);
+}
+
+if (import.meta.main) {
+  const { version: current }: { version: string } = JSON.parse(
+    readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+  );
+  const messages = releaseMessages(current);
   process.stdout.write(nextVersion(current, messages));
 }

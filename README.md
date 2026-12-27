@@ -275,6 +275,7 @@ pueden invocar `npm.cmd` y `npx.cmd` respectivamente.
 - `.vscode/`: configuración de depuración y tareas de desarrollo.
 - `.github/workflows/ci.yml`: pruebas en Windows y empaquetado automatizados.
 - `.github/scripts/release-version.mts`: cálculo de la siguiente versión.
+- `.github/scripts/update-changelog.mts`: generación de la entrada de la versión.
 - `.husky/pre-push`: comprobaciones locales antes de enviar cambios.
 - `AGENTS.md`: instrucciones de contribución para agentes de código.
 - `LICENSE`: licencia MIT del proyecto.
@@ -306,9 +307,18 @@ alto de todos los commits desde la etiqueta. Sin etiquetas se consideran todos
 los commits existentes. La primera versión publicada fue `0.1.0`. No se aplica
 una regla especial para versiones `0.x`.
 
-El CI genera el VSIX, crea un commit que actualiza `package.json` y
-`package-lock.json`, y envía el commit y la etiqueta juntos. Después crea una
-publicación de GitHub Releases y publica ese mismo VSIX en VS Code Marketplace.
+Antes de empaquetar, el CI añade una sección con la nueva versión a
+`CHANGELOG.md` usando los asuntos de los commits desde la última etiqueta y
+conserva las secciones anteriores. Escribe asuntos claros y sin información
+sensible: se publicarán tal como fueron escritos, aunque el Markdown se escapa
+para mostrarlos como texto. Los commits convencionales ayudan también a calcular
+la versión, pero sus asuntos no se traducen ni resumen automáticamente.
+
+El CI genera el VSIX y verifica que contenga el mismo changelog; después crea un
+commit que actualiza `CHANGELOG.md`, `package.json` y `package-lock.json`, y
+envía el commit y la etiqueta juntos. A continuación crea una publicación de
+GitHub Releases y publica ese mismo VSIX en VS Code Marketplace. Las notas
+generadas por GitHub Releases son independientes del changelog de la extensión.
 La publicación usa Trusted Publishing mediante OIDC, sin guardar tokens de
 Marketplace. El job requiere permisos `contents: write` e `id-token: write`,
 una política de confianza para `raicerk/oas-local-viewer` y `ci.yml`, y que las

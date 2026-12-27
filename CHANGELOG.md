@@ -1,6 +1,13 @@
 # Cambios
 
-## Primera versión
+## 0.2.0
+
+- Los scripts de compilación y versionado y sus pruebas usan TypeScript.
+- ESLint comprueba también archivos `.mts`, pruebas y scripts del proyecto.
+- Se amplió la comprobación de tipos y las pruebas del script de versionado.
+- Se actualizó la documentación de instalación y publicación.
+
+## 0.1.0
 
 - Vista previa de OpenAPI en Swagger UI junto al editor, con actualización de
   cambios sin guardar para archivos YAML y JSON.
