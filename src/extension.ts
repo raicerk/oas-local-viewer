@@ -68,13 +68,17 @@ export function activate(context: vscode.ExtensionContext) {
         return path.relative(path.resolve(first), path.resolve(second)) === '';
     }
 
-    function publishDiagnostics(document: vscode.TextDocument, issues: ValidationIssue[]) {
+    function publishDiagnostics(
+        document: vscode.TextDocument,
+        issues: ValidationIssue[],
+        openReferencePaths = new Map<string, vscode.Uri>()
+    ) {
         diagnostics.clear();
         const byUri = new Map<string, { uri: vscode.Uri; diagnostics: vscode.Diagnostic[] }>();
         for (const problem of issues) {
             const isRemote = /^https:/i.test(problem.file);
             const uri = isRemote || document.uri.scheme !== 'file' || sameFile(problem.file, document.uri.fsPath)
-                ? document.uri : vscode.Uri.file(problem.file);
+                ? document.uri : openReferencePaths.get(path.resolve(problem.file)) ?? vscode.Uri.file(problem.file);
             const range = isRemote
                 ? new vscode.Range(0, 0, 0, 1)
                 : new vscode.Range(problem.line, problem.column, problem.endLine, problem.endColumn);
@@ -197,6 +201,7 @@ export function activate(context: vscode.ExtensionContext) {
                     const roots = folders?.length
                         ? folders.filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath)
                         : file ? [path.dirname(file)] : [];
+                    const openReferencePaths = new Map<string, vscode.Uri>();
                     const result = await validateOpenApi({
                         text,
                         documentPath: file,
@@ -209,6 +214,9 @@ export function activate(context: vscode.ExtensionContext) {
                                 candidate.uri.scheme === 'file' &&
                                 (sameFile(candidate.uri.fsPath, requested) || sameFile(candidate.uri.fsPath, canonical))
                             );
+                            if (openDocument) {
+                                openReferencePaths.set(path.resolve(requested), openDocument.uri);
+                            }
                             return openDocument?.getText();
                         },
                         approveReference: async url => {
@@ -221,7 +229,7 @@ export function activate(context: vscode.ExtensionContext) {
                         return;
                     }
                     watchReferences(result.localFiles);
-                    publishDiagnostics(document, result.issues);
+                    publishDiagnostics(document, result.issues, openReferencePaths);
                     if (result.spec) {
                         sendMessage(panel, {
                             type: 'updateSpec', spec: result.spec, issues: previewIssues(document, result.issues), revision: currentRevision,

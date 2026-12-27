@@ -190,6 +190,7 @@ class RestrictedResolver extends BaseResolver {
         if (!this.realRoots.some(root => isWithin(root, canonical))) {
             throw new Error('La referencia local apunta fuera del espacio de trabajo permitido.');
         }
+        this.localFiles.add(canonical);
         const stat = await fs.stat(canonical);
         if (!stat.isFile() || stat.size > maxReferenceBytes) {
             throw new Error('La referencia local debe ser un archivo de hasta 5 MiB.');

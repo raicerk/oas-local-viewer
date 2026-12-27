@@ -114,10 +114,24 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
         const linked = await validate(source('3.1.0', './outside-link/outside.yaml'));
         assert.ok(linked.issues.some(problem => /fuera del espacio de trabajo/.test(problem.message)));
         assert.strictEqual(linked.spec, undefined);
+        assert.ok(!linked.localFiles.has(await fs.realpath(path.join(directory, 'outside.yaml'))));
 
         await fs.writeFile(path.join(workspace, 'pet.yaml'), 'type: string\n');
         const untrusted = await validate(source('3.0.3', './pet.yaml'), { trusted: false });
         assert.ok(untrusted.issues.some(problem => /Confía en el espacio de trabajo/.test(problem.message)));
+    });
+
+    test('tracks both the requested and canonical paths of a local linked reference', async () => {
+        const target = path.join(workspace, 'target');
+        const alias = path.join(workspace, 'alias');
+        await fs.mkdir(target);
+        await fs.writeFile(path.join(target, 'pet.yaml'), 'type: string\n');
+        await fs.symlink(target, alias, 'junction');
+
+        const result = await validate(source('3.1.0', './alias/pet.yaml'));
+        assert.deepStrictEqual(result.issues, []);
+        assert.ok(result.localFiles.has(path.join(alias, 'pet.yaml')));
+        assert.ok(result.localFiles.has(await fs.realpath(path.join(target, 'pet.yaml'))));
     });
 
     test('uses the current unsaved contents of a referenced file', async () => {

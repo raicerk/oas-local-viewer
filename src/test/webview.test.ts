@@ -449,6 +449,85 @@ components:
         await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 8000 });
     });
 
+    test('revalidates linked references edited through their canonical path', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-link-'));
+        const root = path.join(directory, 'api.yaml');
+        const target = path.join(directory, 'target');
+        const alias = path.join(directory, 'alias');
+        const reference = path.join(target, 'pet.yaml');
+        await fs.mkdir(target);
+        await fs.symlink(target, alias, 'junction');
+        await fs.writeFile(reference, 'type: object\nproperties:\n  initialName:\n    type: string\n');
+        await fs.writeFile(root, `openapi: 3.1.0
+info:
+  title: Linked References API
+  version: 1.0.0
+paths:
+  /pet:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: './alias/pet.yaml'
+`);
+        textDocument = await vscode.workspace.openTextDocument(root);
+        await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+        await vscode.commands.executeCommand('oasPreview.open');
+        const frame = await waitForSwagger();
+        await frame.locator('.opblock-get .opblock-summary').click();
+        const responses = frame.locator('.opblock-get .responses-wrapper');
+        await responses.getByText('Schema', { exact: true }).click();
+        await frame.waitForFunction(
+            () => document.querySelector('.opblock-get .responses-wrapper')?.textContent?.includes('initialName'),
+            undefined, { timeout: 5000 }
+        );
+
+        const referencedDocument = await vscode.workspace.openTextDocument(await fs.realpath(reference));
+        try {
+            const update = new vscode.WorkspaceEdit();
+            update.replace(referencedDocument.uri, new vscode.Range(0, 0, referencedDocument.lineCount, 0),
+                'type: object\nproperties:\n  updatedName:\n    type: string\n');
+            assert.strictEqual(await vscode.workspace.applyEdit(update), true);
+            await frame.waitForFunction(
+                () => document.querySelector('.opblock-get .responses-wrapper')?.textContent?.includes('updatedName'),
+                undefined, { timeout: 5000 }
+            );
+
+            const edit = new vscode.WorkspaceEdit();
+            edit.replace(referencedDocument.uri, new vscode.Range(0, 0, referencedDocument.lineCount, 0), 'type: invalid\n');
+            assert.strictEqual(await vscode.workspace.applyEdit(edit), true);
+            await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 5000 });
+            assert.strictEqual(await frame.locator('#swagger-ui').isVisible(), false);
+            assert.ok(vscode.languages.getDiagnostics(referencedDocument.uri).some(item =>
+                item.source === 'OAS Local Preview'
+            ));
+
+            const fix = new vscode.WorkspaceEdit();
+            fix.replace(referencedDocument.uri, new vscode.Range(0, 0, referencedDocument.lineCount, 0), 'type: integer\n');
+            assert.strictEqual(await vscode.workspace.applyEdit(fix), true);
+            await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 5000 });
+            assert.strictEqual(await frame.locator('#swagger-ui').isVisible(), true);
+            assert.ok(!vscode.languages.getDiagnostics(referencedDocument.uri).some(item =>
+                item.source === 'OAS Local Preview'
+            ));
+        } finally {
+            if (referencedDocument.isDirty) {
+                await referencedDocument.save();
+            }
+        }
+
+        await fs.unlink(reference);
+        await frame.locator('#error-banner').waitFor({ state: 'visible', timeout: 8000 });
+        await fs.writeFile(reference, 'type: integer\n');
+        await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 8000 });
+    });
+
     test('sends bearer and API key credentials and clears them when switching documents', async () => {
         const port = process.env.OAS_TEST_DEBUG_PORT;
         assert.ok(port);

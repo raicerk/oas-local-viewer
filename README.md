@@ -163,7 +163,10 @@ fuera la actual; con solo advertencias, se muestra debajo de la tabla.
   las carpetas del espacio de trabajo; si no hay ninguna carpeta abierta, se
   limitan a la carpeta del documento. Los enlaces simbólicos no pueden salir
   de esos límites. También se usa el contenido sin guardar de archivos
-  referenciados que estén abiertos y se vuelven a validar sus cambios.
+  referenciados que estén abiertos y se vuelven a validar sus cambios, incluso
+  al editar la ruta real de un archivo referenciado mediante un enlace interno.
+  En ese caso, los diagnósticos se muestran en el documento abierto que se
+  utilizó para validar.
 - Las referencias externas solo se cargan en espacios de trabajo confiables.
   Las remotas deben usar HTTPS sin credenciales en la URL y requieren
   confirmación explícita para cada URL completa, incluidas las redirecciones y
@@ -385,6 +388,8 @@ cambios sin guardar, errores de sintaxis y estructura, recuperación, cambio de
 documento y referencias locales anidadas. Las pruebas del validador cubren
 JSON, YAML, versiones, restricciones locales y consentimiento HTTPS; las
 solicitudes de red de estas pruebas están simuladas.
+También se comprueba la actualización y recuperación al editar sin guardar
+el destino de una referencia local mediante un enlace.
 Una prueba de Swagger UI usa solicitudes simuladas para comprobar el envío
 conjunto de credenciales Bearer y de clave API, y su aislamiento al cambiar
 de documento. Otra comprueba un error y una autorización OAuth2
