@@ -32,6 +32,17 @@ paths: {}
 ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` : ''}`;
     }
 
+    function sourceWithReferences(references: string[]): string {
+        return JSON.stringify({
+            openapi: '3.1.0',
+            info: { title: 'Test API', version: '1.0.0' },
+            paths: {},
+            components: {
+                schemas: Object.fromEntries(references.map((reference, index) => [`Item${index}`, { $ref: reference }]))
+            }
+        });
+    }
+
     async function validate(text: string, overrides: Partial<ValidationOptions> = {}) {
         const { validateOpenApi } = await import('../openapi.mjs');
         return validateOpenApi({
@@ -109,6 +120,36 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
         assert.strictEqual(blocked.spec, undefined);
     });
 
+    test('validates independent documents and references when another workspace root is missing', async () => {
+        const missing = path.join(directory, 'missing-root');
+        const noReferences = await validate(source('3.1.0'), { workspaceRoots: [missing, workspace] });
+        assert.deepStrictEqual(noReferences.issues, []);
+        assert.ok(noReferences.spec);
+
+        await fs.writeFile(path.join(workspace, 'pet.yaml'), 'type: string\n');
+        const local = await validate(source('3.1.0', './pet.yaml'), { workspaceRoots: [missing, workspace] });
+        assert.deepStrictEqual(local.issues, []);
+        assert.ok(local.spec);
+
+        const secondRoot = path.join(directory, 'second-root');
+        await fs.mkdir(secondRoot);
+        await fs.writeFile(path.join(secondRoot, 'pet.yaml'), 'type: integer\n');
+        await fs.symlink(secondRoot, path.join(workspace, 'second-link'), 'junction');
+        const linked = await validate(source('3.1.0', './second-link/pet.yaml'), {
+            workspaceRoots: [missing, workspace, secondRoot]
+        });
+        assert.deepStrictEqual(linked.issues, []);
+        assert.ok(linked.spec);
+
+        await fs.writeFile(path.join(directory, 'outside.yaml'), 'type: string\n');
+        await fs.symlink(directory, path.join(workspace, 'outside-link'), 'junction');
+        const blocked = await validate(source('3.1.0', './outside-link/outside.yaml'), {
+            workspaceRoots: [missing, workspace]
+        });
+        assert.strictEqual(blocked.spec, undefined);
+        assert.ok(blocked.issues.some(problem => /no se pudo comprobar|fuera del espacio de trabajo/i.test(problem.message)));
+    });
+
     test('blocks symbolic links outside the workspace and untrusted references', async () => {
         await fs.writeFile(path.join(directory, 'outside.yaml'), 'type: string\n');
         await fs.symlink(directory, path.join(workspace, 'outside-link'), 'junction');
@@ -157,6 +198,27 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
         assert.match(JSON.stringify(result.spec), /unsaved/);
     });
 
+    test('applies the reference size limit to the open content instead of the saved file', async () => {
+        const reference = path.join(workspace, 'pet.yaml');
+        await fs.writeFile(reference, Buffer.alloc(5 * 1024 * 1024 + 1, 0x20));
+        const reduced = await validate(source('3.1.0', './pet.yaml'), {
+            readOpenDocument: async () => 'type: string\n'
+        });
+        assert.deepStrictEqual(reduced.issues, []);
+        assert.ok(reduced.spec);
+
+        const disk = await validate(source('3.1.0', './pet.yaml'));
+        assert.strictEqual(disk.spec, undefined);
+        assert.ok(disk.issues.some(problem => /5 MiB/.test(problem.message)));
+
+        await fs.writeFile(reference, 'type: string\n');
+        const enlarged = await validate(source('3.1.0', './pet.yaml'), {
+            readOpenDocument: async () => 'é'.repeat(5 * 1024 * 1024 / 2 + 1)
+        });
+        assert.strictEqual(enlarged.spec, undefined);
+        assert.ok(enlarged.issues.some(problem => /5 MiB/.test(problem.message)));
+    });
+
     test('rejects a referenced file that grows after the initial size check', async () => {
         const reference = path.join(workspace, 'pet.yaml');
         await fs.writeFile(reference, 'type: string\n');
@@ -177,6 +239,72 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
         const result = await validate(source('3.1.0', './pet.yaml'));
         assert.deepStrictEqual(result.issues, []);
         assert.ok(result.spec);
+    });
+
+    test('limits distinct references while allowing repeated uses of one reference', async function () {
+        this.timeout(120000);
+        const references = Array.from({ length: 201 }, (_, index) => `./ref-${index}.yaml`);
+        await Promise.all(references.map(reference => fs.writeFile(path.join(workspace, reference), 'type: string\n')));
+        const options = { json: true };
+        const atLimit = await validate(sourceWithReferences(references.slice(0, 200)), options);
+        assert.deepStrictEqual(atLimit.issues, []);
+        assert.ok(atLimit.spec);
+
+        const repeated = await validate(sourceWithReferences(Array(201).fill(references[0])), options);
+        assert.deepStrictEqual(repeated.issues, []);
+        assert.ok(repeated.spec);
+
+        const overLimit = await validate(sourceWithReferences(references), options);
+        assert.strictEqual(overLimit.spec, undefined);
+        assert.ok(overLimit.issues.some(problem => /límite de 200 referencias externas/.test(problem.message)));
+    });
+
+    test('includes cached references in the 50 MiB accumulated limit', async function () {
+        this.timeout(120000);
+        const prefix = 'type: string\n#';
+        const body = prefix + 'a'.repeat(5 * 1024 * 1024 - Buffer.byteLength(prefix));
+        const references = Array.from({ length: 10 }, (_, index) => `https://example.test/ref-${index}.yaml`);
+        const remoteCache: ValidationOptions['remoteCache'] = new Map(references.map(url => [url, {
+            body, finalUrl: url, byteLength: Buffer.byteLength(body)
+        }]));
+        globalThis.fetch = async () => { throw new Error('Cached references must not be fetched'); };
+        const options = { json: true, remoteCache };
+        const atLimit = await validate(sourceWithReferences(references), options);
+        assert.deepStrictEqual(atLimit.issues, []);
+        assert.ok(atLimit.spec);
+
+        await fs.writeFile(path.join(workspace, 'overflow.yaml'), 'type: string\n');
+        const localOverflow = await validate(sourceWithReferences([...references, './overflow.yaml']), options);
+        assert.strictEqual(localOverflow.spec, undefined);
+        assert.ok(localOverflow.issues.some(problem => /límite acumulado de 50 MiB/.test(problem.message)));
+
+        globalThis.fetch = async () => new Response('type: string\n');
+        const remoteOverflow = await validate(sourceWithReferences([...references, 'https://example.test/new.yaml']), {
+            ...options, approveReference: async () => true
+        });
+        assert.strictEqual(remoteOverflow.spec, undefined);
+        assert.ok(remoteOverflow.issues.some(problem => /límite acumulado de 50 MiB/.test(problem.message)));
+    });
+
+    test('bounds the remote cache across validations and evicts least recently used entries', async () => {
+        const prefix = 'type: string\n#';
+        const body = prefix + 'a'.repeat(5 * 1024 * 1024 - Buffer.byteLength(prefix));
+        const references = Array.from({ length: 10 }, (_, index) => `https://example.test/ref-${index}.yaml`);
+        const remoteCache: ValidationOptions['remoteCache'] = new Map(references.map(url => [url, {
+            body, finalUrl: url, byteLength: Buffer.byteLength(body)
+        }]));
+        globalThis.fetch = async () => new Response('type: string\n');
+
+        const first = await validate(source('3.1.0', references[0]), { remoteCache });
+        assert.ok(first.spec);
+        const next = await validate(source('3.1.0', 'https://example.test/new.yaml'), {
+            remoteCache, approveReference: async () => true
+        });
+        assert.ok(next.spec);
+        assert.ok(remoteCache.has(references[0]));
+        assert.ok(!remoteCache.has(references[1]));
+        assert.ok(remoteCache.has('https://example.test/new.yaml'));
+        assert.ok([...remoteCache.values()].reduce((total, item) => total + item.byteLength, 0) <= 50 * 1024 * 1024);
     });
 
     test('stops before opening a local reference after cancellation', async () => {
@@ -378,6 +506,18 @@ properties:
         assert.deepStrictEqual(allowed.issues, []);
         assert.ok(allowed.spec);
         assert.doesNotMatch(JSON.stringify(allowed.spec), /https:\/\/first\.example/);
+    });
+
+    test('omits remote URL parameters and fragments from validation diagnostics', async () => {
+        const url = 'https://example.test/pet.yaml?token=FAKE_SECRET#example';
+        const denied = await validate(source('3.1.0', url));
+        assert.ok(denied.issues.length);
+        assert.doesNotMatch(JSON.stringify(denied.issues), /FAKE_SECRET/);
+
+        globalThis.fetch = async () => new Response('type: [\n');
+        const invalid = await validate(source('3.1.0', url), { approveReference: async () => true });
+        assert.ok(invalid.issues.length);
+        assert.doesNotMatch(JSON.stringify(invalid.issues.map(problem => problem.message)), /FAKE_SECRET/);
     });
 
     test('asks separately for a redirect to another URL on the same origin', async () => {

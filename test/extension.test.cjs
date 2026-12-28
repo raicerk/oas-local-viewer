@@ -379,6 +379,7 @@ components:
     assert.ok(h.warnings.some(message => message.includes('https://example.test/denied.yaml?version=2')));
     assert.deepEqual(calls, ['https://example.test/allowed.yaml?version=1']);
     assert.match(view.banner.textContent, /no autorizado/);
+    assert.doesNotMatch(view.banner.textContent, /version=2/);
 });
 
 for (const { source, invalid } of [

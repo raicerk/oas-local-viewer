@@ -172,9 +172,14 @@ fuera la actual; con solo advertencias, se muestra debajo de la tabla.
   Las remotas deben usar HTTPS sin credenciales en la URL y requieren
   confirmación explícita para cada URL completa, incluidas las redirecciones y
   las referencias descubiertas en archivos remotos. La aprobación de una URL
-  no autoriza otras del mismo dominio. Cada archivo referenciado está limitado
+  no autoriza otras del mismo dominio. El aviso de autorización muestra la URL
+  completa; los diagnósticos ocultan credenciales, parámetros y fragmentos.
+  Cada archivo referenciado está limitado
   a 5 MiB; la lectura local también está limitada si el archivo crece durante
-  la operación. La aprobación y la caché remota duran hasta cerrar el panel o
+  la operación. Por validación se admiten hasta 200 referencias externas distintas
+  y 50 MiB acumulados, incluso cuando una referencia procede de la caché.
+  La caché remota tiene los mismos límites y descarta primero las entradas menos
+  recientes. La aprobación y la caché remota duran hasta cerrar el panel o
   volver a ejecutar el comando; vuelve a ejecutarlo para solicitar otra vez el
   contenido remoto.
 - El documento principal también está limitado a 5 MiB en UTF-8. Si supera el
@@ -320,8 +325,10 @@ la versión, pero sus asuntos no se traducen ni resumen automáticamente.
 
 El CI genera el VSIX y verifica que contenga el mismo changelog; después crea un
 commit que actualiza `CHANGELOG.md`, `package.json` y `package-lock.json`, y
-envía el commit y la etiqueta juntos. A continuación crea una publicación de
-GitHub Releases y publica ese mismo VSIX en VS Code Marketplace. Las notas
+envía el commit y la etiqueta juntos. Antes de enviarlos, conserva durante
+30 días en Actions el VSIX exacto y su suma SHA-256 como artefacto
+`oas-release-<versión>`. A continuación crea una publicación de GitHub Releases
+con ambos archivos y publica ese mismo VSIX en VS Code Marketplace. Las notas
 generadas por GitHub Releases son independientes del changelog de la extensión.
 La publicación usa Trusted Publishing mediante OIDC, sin guardar tokens de
 Marketplace. El job requiere permisos `contents: write` e `id-token: write`,
@@ -339,13 +346,28 @@ request solo ejecuta las comprobaciones.
 
 Si falla una publicación después de enviar el commit y la etiqueta, no
 incrementes otra vez esa versión. Comprueba en Actions, GitHub Releases y
-Marketplace qué pasos llegaron a completarse. Si falta GitHub Release, desde
-una copia limpia de la etiqueta ejecuta las pruebas, genera el VSIX y crea la
-publicación con `gh release create vX.Y.Z <archivo.vsix> --verify-tag
---generate-notes`. Si falta Marketplace, descarga el VSIX de esa versión desde
-GitHub Releases y súbelo mediante el portal del publicador. Verifica primero
-si Marketplace ya recibió la versión: un error de conexión no garantiza que la
-publicación haya fallado.
+Marketplace qué pasos llegaron a completarse; un error de conexión no garantiza
+que la publicación haya fallado. Descarga el artefacto `oas-release-<versión>`
+de la ejecución original desde Actions o con
+`gh run download <id-ejecución> --name oas-release-<versión> --dir <carpeta>`.
+Conserva juntos el VSIX y su archivo `.sha256` y verifica la suma:
+
+```powershell
+node .github\scripts\release-artifact.mts verify <ruta-del-vsix>
+```
+
+La suma detecta cambios en el archivo, pero no sustituye la comprobación de la
+procedencia del artefacto y de la etiqueta. Si falta GitHub Release, créala
+para la etiqueta existente con el VSIX y su `.sha256` verificados:
+`gh release create vX.Y.Z <archivo.vsix> <archivo.vsix.sha256> --verify-tag
+--generate-notes`. Si falta Marketplace, sube ese mismo VSIX mediante el portal
+del publicador. No repitas un paso que ya se haya completado.
+
+La recuperación de publicación es manual: no se vuelve a crear automáticamente
+una versión ni se supone que una publicación falló por un resultado ambiguo.
+Si el artefacto de Actions caducó, usa los archivos de GitHub Releases; si
+tampoco existen, reconstruye y vuelve a probar desde la etiqueta, teniendo en
+cuenta que no podrás demostrar que el VSIX reconstruido sea idéntico al original.
 Para seleccionar una versión concreta localmente en PowerShell:
 
 ```powershell
@@ -449,12 +471,11 @@ Prioridades pendientes:
    accesibilidad en los entornos objetivo, incluido lector de pantalla y alto
    contraste en Windows y macOS; verificar el retorno OAuth2 desde el navegador
    y proveedores reales, además de escenarios adicionales de permisos y fallos.
-5. **Distribución y mantenimiento continuo:** la versión 0.1.0 se publicó en
+5. **Distribución y mantenimiento continuo:** consulta la versión disponible en
    [Marketplace](https://marketplace.visualstudio.com/items?itemName=raicerk.oas-local-preview)
-   y en [GitHub Releases](https://github.com/raicerk/oas-local-viewer/releases/tag/v0.1.0)
-   después de que el [CI](https://github.com/raicerk/oas-local-viewer/actions/runs/52155193100)
-   aprobara pruebas, auditoría y empaquetado. Para cada cambio, sigue comprobando
-   el CI y la publicación y revisa periódicamente las dependencias y sus alertas.
+   y las [publicaciones de GitHub](https://github.com/raicerk/oas-local-viewer/releases).
+   Para cada cambio, comprueba el [CI](https://github.com/raicerk/oas-local-viewer/actions)
+   y la publicación y revisa periódicamente las dependencias y sus alertas.
 
 Para contribuir, instala las dependencias, crea una rama, implementa un cambio
 acotado con pruebas pertinentes y ejecuta `npm run compile` y `npm test`. Abre
@@ -465,7 +486,7 @@ publicar, revisa las limitaciones conocidas, el VSIX y el resultado del CI.
 
 ### Publicación en Marketplace
 
-La versión 0.1.0 ya está publicada. Antes de cada nueva publicación:
+Antes de cada nueva publicación:
 
 1. Confirma que controlas el publicador `raicerk` configurado en `package.json`
    y que su política Trusted Publishing permite el repositorio y `ci.yml`.

@@ -2,7 +2,8 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
 import { createOAuthBridge } from './oauth';
-import type { ValidationIssue } from './openapi.mjs' with { 'resolution-mode': 'import' };
+import { redactDiagnosticUrls } from './diagnosticText';
+import type { CachedRemoteReference, ValidationIssue } from './openapi.mjs' with { 'resolution-mode': 'import' };
 
 // Obtiene la ruta real en disco de los assets de swagger-ui-dist
 const swaggerUiDistPath = path.dirname(require.resolve('swagger-ui-dist/package.json'));
@@ -26,7 +27,7 @@ export function activate(context: vscode.ExtensionContext) {
     const localFiles = new Set<string>();
     const referenceWatchers = new Map<string, vscode.FileSystemWatcher>();
     const approvals = new Map<string, Promise<boolean>>();
-    const remoteCache = new Map<string, { body: string; finalUrl: string }>();
+    const remoteCache = new Map<string, CachedRemoteReference>();
     const diagnostics = vscode.languages.createDiagnosticCollection('oas-local-preview');
     const oauth = createOAuthBridge(
         context,
@@ -263,7 +264,7 @@ export function activate(context: vscode.ExtensionContext) {
                     if (!isCurrent()) {
                         return;
                     }
-                    const message = `No se pudo validar OpenAPI: ${error instanceof Error ? error.message : String(error)}`;
+                    const message = redactDiagnosticUrls(`No se pudo validar OpenAPI: ${error instanceof Error ? error.message : String(error)}`);
                     const issues = [generalIssue(document, message)];
                     publishDiagnostics(document, issues);
                     sendMessage(panel, { type: 'validationError', issues: previewIssues(document, issues), revision: currentRevision });

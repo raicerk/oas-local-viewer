@@ -2,6 +2,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import * as yaml from 'js-yaml';
+import { redactDiagnosticUrls } from './diagnosticText.js';
 import {
     BaseResolver,
     Source,
@@ -16,10 +17,40 @@ import {
 } from '@redocly/openapi-core';
 
 const maxReferenceBytes = 5 * 1024 * 1024;
+const maxReferenceCount = 200;
+const maxTotalReferenceBytes = 50 * 1024 * 1024;
 export const maxDocumentBytes = 5 * 1024 * 1024;
 const config = createConfig({ extends: ['spec'] });
 
 class ReferenceAccessError extends Error {}
+
+class ReferenceBudget {
+    private count = 0;
+    private bytes = 0;
+    private error: ReferenceAccessError | undefined;
+
+    addReference(): void {
+        if (this.error) {
+            throw this.error;
+        }
+        if (this.count >= maxReferenceCount) {
+            this.error = new ReferenceAccessError('La especificación supera el límite de 200 referencias externas.');
+            throw this.error;
+        }
+        this.count++;
+    }
+
+    addBytes(bytes: number): void {
+        if (this.error) {
+            throw this.error;
+        }
+        if (this.bytes + bytes > maxTotalReferenceBytes) {
+            this.error = new ReferenceAccessError('Las referencias externas superan el límite acumulado de 50 MiB.');
+            throw this.error;
+        }
+        this.bytes += bytes;
+    }
+}
 
 export interface ValidationIssue {
     file: string;
@@ -33,6 +64,12 @@ export interface ValidationIssue {
     code?: string;
 }
 
+export interface CachedRemoteReference {
+    body: string;
+    finalUrl: string;
+    byteLength: number;
+}
+
 export interface ValidationOptions {
     text: string;
     documentPath: string | undefined;
@@ -43,7 +80,7 @@ export interface ValidationOptions {
     onLocalReference: (file: string) => void;
     readOpenDocument: (requestedPath: string, canonicalPath: string) => Promise<string | undefined>;
     approveReference: (url: string) => Promise<boolean>;
-    remoteCache: Map<string, { body: string; finalUrl: string }>;
+    remoteCache: Map<string, CachedRemoteReference>;
 }
 
 export interface ValidationResult {
@@ -65,7 +102,7 @@ function assertActive(signal: AbortSignal): void {
     signal.throwIfAborted();
 }
 
-async function readLocalFile(file: string, signal: AbortSignal): Promise<string> {
+async function readLocalFile(file: string, signal: AbortSignal, budget: ReferenceBudget): Promise<string> {
     const handle = await fs.open(file, 'r');
     try {
         const stat = await handle.stat();
@@ -86,6 +123,7 @@ async function readLocalFile(file: string, signal: AbortSignal): Promise<string>
             if (size > maxReferenceBytes) {
                 throw new Error('La referencia local supera el límite de 5 MiB.');
             }
+            budget.addBytes(bytesRead);
             chunks.push(buffer.subarray(0, bytesRead));
         }
         return Buffer.concat(chunks, size).toString('utf8');
@@ -114,11 +152,12 @@ function sourcePath(ref: string): string {
 
 class RestrictedResolver extends BaseResolver {
     readonly localFiles = new Set<string>();
+    private readonly realRoots = new Map<string, Promise<string>>();
+    private readonly budget = new ReferenceBudget();
 
     constructor(
         private readonly options: ValidationOptions,
-        private readonly roots: readonly string[],
-        private readonly realRoots: readonly string[]
+        private readonly roots: readonly string[]
     ) {
         super();
     }
@@ -128,6 +167,36 @@ class RestrictedResolver extends BaseResolver {
             this.localFiles.add(file);
             this.options.onLocalReference(file);
         }
+    }
+
+    private async isAllowedCanonical(requested: string, canonical: string): Promise<boolean> {
+        const roots = [
+            ...this.roots.filter(root => isWithin(root, requested)),
+            ...this.roots.filter(root => !isWithin(root, requested))
+        ];
+        let failedRoot: string | undefined;
+        for (const root of roots) {
+            assertActive(this.options.signal);
+            let pending = this.realRoots.get(root);
+            if (!pending) {
+                pending = fs.realpath(root);
+                this.realRoots.set(root, pending);
+            }
+            try {
+                const resolved = await pending;
+                assertActive(this.options.signal);
+                if (isWithin(resolved, canonical)) {
+                    return true;
+                }
+            } catch (error: unknown) {
+                assertActive(this.options.signal);
+                failedRoot ??= `${root}: ${error instanceof Error ? error.message : String(error)}`;
+            }
+        }
+        if (failedRoot) {
+            throw new Error(`No se pudo comprobar el espacio de trabajo: ${failedRoot}`);
+        }
+        return false;
     }
 
     override resolveExternalRef(base: string | null, ref: string): string {
@@ -161,6 +230,7 @@ class RestrictedResolver extends BaseResolver {
         if (cached) {
             return cached as Promise<Document<T> | ResolveError>;
         }
+        this.budget.addReference();
         const pending = this.loadExternalRef(absolute).then(source => this.parseDocument(source, isRoot) as Document<T>);
         this.cache.set(absolute, pending);
         return pending;
@@ -195,29 +265,36 @@ class RestrictedResolver extends BaseResolver {
         this.trackLocalReference(requested);
         const canonical = await fs.realpath(requested);
         assertActive(this.options.signal);
-        if (!this.realRoots.some(root => isWithin(root, canonical))) {
+        if (!await this.isAllowedCanonical(requested, canonical)) {
             throw new Error('La referencia local apunta fuera del espacio de trabajo permitido.');
         }
         this.trackLocalReference(canonical);
         const stat = await fs.stat(canonical);
-        if (!stat.isFile() || stat.size > maxReferenceBytes) {
+        if (!stat.isFile()) {
             throw new Error('La referencia local debe ser un archivo de hasta 5 MiB.');
         }
         const openDocument = await this.options.readOpenDocument(requested, canonical);
         assertActive(this.options.signal);
         const body = openDocument === undefined
-            ? await readLocalFile(canonical, this.options.signal)
+            ? await readLocalFile(canonical, this.options.signal, this.budget)
             : openDocument;
         assertActive(this.options.signal);
-        if (Buffer.byteLength(body, 'utf8') > maxReferenceBytes) {
+        const bodyBytes = Buffer.byteLength(body, 'utf8');
+        if (bodyBytes > maxReferenceBytes) {
             throw new Error('La referencia local supera el límite de 5 MiB.');
+        }
+        if (openDocument !== undefined) {
+            this.budget.addBytes(bodyBytes);
         }
         return new Source(absoluteRef, body);
     }
 
-    private async loadRemote(initial: URL): Promise<{ body: string; finalUrl: string }> {
+    private async loadRemote(initial: URL): Promise<CachedRemoteReference> {
         const cached = this.options.remoteCache.get(initial.href);
         if (cached !== undefined) {
+            this.budget.addBytes(cached.byteLength);
+            this.options.remoteCache.delete(initial.href);
+            this.options.remoteCache.set(initial.href, cached);
             return cached;
         }
         let url = initial;
@@ -261,6 +338,7 @@ class RestrictedResolver extends BaseResolver {
                     if (size > maxReferenceBytes) {
                         throw new Error('La referencia remota supera el límite de 5 MiB.');
                     }
+                    this.budget.addBytes(value.byteLength);
                     chunks.push(value);
                 }
             } finally {
@@ -268,7 +346,16 @@ class RestrictedResolver extends BaseResolver {
             }
             assertActive(this.options.signal);
             const body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-            const result = { body, finalUrl: url.href };
+            const result = { body, finalUrl: url.href, byteLength: size };
+            let cachedBytes = [...this.options.remoteCache.values()].reduce((total, item) => total + item.byteLength, 0);
+            while (this.options.remoteCache.size >= maxReferenceCount || cachedBytes + size > maxTotalReferenceBytes) {
+                const oldest = this.options.remoteCache.entries().next().value;
+                if (!oldest) {
+                    throw new Error('No se pudo liberar espacio en la caché de referencias.');
+                }
+                this.options.remoteCache.delete(oldest[0]);
+                cachedBytes -= oldest[1].byteLength;
+            }
             this.options.remoteCache.set(initial.href, result);
             return result;
         }
@@ -281,7 +368,7 @@ function issue(file: string, message: string, line?: number, column?: number, co
     const startColumn = column ?? 0;
     return {
         file, line: startLine, column: startColumn, endLine: startLine, endColumn: startColumn + 1,
-        message, severity: 'error', hasLocation: line !== undefined, code
+        message: redactDiagnosticUrls(message), severity: 'error', hasLocation: line !== undefined, code
     };
 }
 
@@ -296,7 +383,7 @@ function mapProblems(problems: NormalizedProblem[]): ValidationIssue[] {
             column: Math.max(0, start.col - 1),
             endLine: Math.max(0, end.line - 1),
             endColumn: Math.max(0, end.col - 1),
-            message: problem.message,
+            message: redactDiagnosticUrls(problem.message),
             severity: problem.severity,
             hasLocation: true,
             code: problem.ruleId
@@ -435,8 +522,7 @@ export async function validateOpenApi(options: ValidationOptions): Promise<Valid
     }
     assertActive(options.signal);
     const roots = options.workspaceRoots.map(root => path.resolve(root));
-    const realRoots = await Promise.all(roots.map(root => fs.realpath(root)));
-    const resolver = new RestrictedResolver(options, roots, realRoots);
+    const resolver = new RestrictedResolver(options, roots);
     const optionsForCore = {
         source: options.text,
         absoluteRef: file,

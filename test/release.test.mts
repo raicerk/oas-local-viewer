@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nextVersion } from '../.github/scripts/release-version.mts';
 import { updateChangelog } from '../.github/scripts/update-changelog.mts';
+import { verifyChecksum, writeChecksum } from '../.github/scripts/release-artifact.mts';
 
 test('elige el incremento convencional más importante', () => {
   assert.equal(nextVersion('0.2.3', ['fix: corregir', 'feat(ui): agregar']), '0.3.0');
@@ -34,6 +35,21 @@ test('genera una entrada por versión y conserva el historial sin interpretar Ma
   assert.throws(() => updateChangelog(content, '0.3.0', []));
   assert.throws(() => updateChangelog('Sin encabezado', '0.3.0', ['fix: ejemplo']));
   assert.throws(() => updateChangelog(content, '0.3.0', ['fix: control\u0001']));
+});
+
+test('comprueba el VSIX conservado para recuperar una publicación parcial', t => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'oas-release-artifact-test-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'release.vsix');
+  writeFileSync(file, 'VSIX original');
+  writeChecksum(file);
+  assert.doesNotThrow(() => verifyChecksum(file));
+  assert.throws(() => writeChecksum(file), { code: 'EEXIST' });
+  writeFileSync(file, 'VSIX distinto');
+  assert.throws(() => verifyChecksum(file), /no coincide/);
+  writeFileSync(`${file}.sha256`, 'suma inválida');
+  assert.throws(() => verifyChecksum(file), /no es válido/);
+  assert.throws(() => verifyChecksum(path.join(directory, 'missing.vsix')), { code: 'ENOENT' });
 });
 
 test('los scripts generan la versión y el changelog desde una etiqueta y commits reales', t => {

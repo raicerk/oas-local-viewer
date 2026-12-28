@@ -126,6 +126,18 @@ jobs:
           } finally {
             $archive.Dispose()
           }
+      - name: Save recovery checksum
+        shell: pwsh
+        run: node .github\scripts\release-artifact.mts write "$env:RUNNER_TEMP\oas-local-preview-${{ steps.version.outputs.version }}.vsix"
+      - name: Preserve release artifact for recovery
+        uses: actions/upload-artifact@v4
+        with:
+          name: oas-release-${{ steps.version.outputs.version }}
+          path: |
+            ${{ runner.temp }}\oas-local-preview-${{ steps.version.outputs.version }}.vsix
+            ${{ runner.temp }}\oas-local-preview-${{ steps.version.outputs.version }}.vsix.sha256
+          if-no-files-found: error
+          retention-days: 30
       - name: Commit and tag version
         shell: pwsh
         run: |
@@ -140,7 +152,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish GitHub release
         shell: pwsh
-        run: gh release create "v${{ steps.version.outputs.version }}" "$env:RUNNER_TEMP\oas-local-preview-${{ steps.version.outputs.version }}.vsix" --verify-tag --generate-notes
+        run: gh release create "v${{ steps.version.outputs.version }}" "$env:RUNNER_TEMP\oas-local-preview-${{ steps.version.outputs.version }}.vsix" "$env:RUNNER_TEMP\oas-local-preview-${{ steps.version.outputs.version }}.vsix.sha256" --verify-tag --generate-notes
       - name: Publish to VS Code Marketplace
         shell: pwsh
         run: npm exec -- vsce publish --oidc --packagePath "$env:RUNNER_TEMP\oas-local-preview-${{ steps.version.outputs.version }}.vsix"
