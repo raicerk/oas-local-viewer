@@ -40,6 +40,7 @@ export interface ValidationOptions {
     workspaceRoots: readonly string[];
     trusted: boolean;
     signal: AbortSignal;
+    onLocalReference: (file: string) => void;
     readOpenDocument: (requestedPath: string, canonicalPath: string) => Promise<string | undefined>;
     approveReference: (url: string) => Promise<boolean>;
     remoteCache: Map<string, { body: string; finalUrl: string }>;
@@ -122,6 +123,13 @@ class RestrictedResolver extends BaseResolver {
         super();
     }
 
+    private trackLocalReference(file: string): void {
+        if (!this.localFiles.has(file)) {
+            this.localFiles.add(file);
+            this.options.onLocalReference(file);
+        }
+    }
+
     override resolveExternalRef(base: string | null, ref: string): string {
         const absolute = super.resolveExternalRef(base, ref);
         const url = parseReference(absolute);
@@ -184,13 +192,13 @@ class RestrictedResolver extends BaseResolver {
         }
 
         const requested = sourcePath(absoluteRef);
-        this.localFiles.add(requested);
+        this.trackLocalReference(requested);
         const canonical = await fs.realpath(requested);
         assertActive(this.options.signal);
         if (!this.realRoots.some(root => isWithin(root, canonical))) {
             throw new Error('La referencia local apunta fuera del espacio de trabajo permitido.');
         }
-        this.localFiles.add(canonical);
+        this.trackLocalReference(canonical);
         const stat = await fs.stat(canonical);
         if (!stat.isFile() || stat.size > maxReferenceBytes) {
             throw new Error('La referencia local debe ser un archivo de hasta 5 MiB.');

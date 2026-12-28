@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { test } = require('node:test');
@@ -23,6 +24,7 @@ function createHarness(t, platform = 'win32') {
     const externalUrls = [];
     const browserLaunches = [];
     const clipboard = [];
+    const watchers = [];
     let command;
     let onChange;
     let uriHandler;
@@ -56,7 +58,9 @@ function createHarness(t, platform = 'win32') {
         Range: class { constructor(...args) { this.args = args; } },
         Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
         DiagnosticSeverity: { Error: 0, Warning: 1 },
-        RelativePattern: class {},
+        RelativePattern: class {
+            constructor(base, pattern) { Object.assign(this, { base, pattern }); }
+        },
         languages: {
             createDiagnosticCollection: () => ({ clear() {}, set() {}, dispose() {} })
         },
@@ -97,9 +101,17 @@ function createHarness(t, platform = 'win32') {
             isTrusted: true,
             workspaceFolders: undefined,
             textDocuments: [],
-            createFileSystemWatcher: () => ({
-                onDidChange() {}, onDidCreate() {}, onDidDelete() {}, dispose() {}
-            }),
+            createFileSystemWatcher: pattern => {
+                const watcher = {
+                    pattern, disposed: false,
+                    onDidChange(callback) { this.change = callback; },
+                    onDidCreate(callback) { this.create = callback; },
+                    onDidDelete(callback) { this.delete = callback; },
+                    dispose() { this.disposed = true; }
+                };
+                watchers.push(watcher);
+                return watcher;
+            },
             onDidChangeTextDocument: callback => {
                 onChange = callback;
                 return { dispose() {} };
@@ -142,8 +154,13 @@ function createHarness(t, platform = 'win32') {
         setRemoteName: value => { vscode.env.remoteName = value; },
         receiveUri: value => uriHandler.handleUri(vscode.Uri.parse(value)),
         setEditor: document => { vscode.window.activeTextEditor = document ? { document } : undefined; },
+        setOpenDocuments: documents => { vscode.workspace.textDocuments = documents; },
         open: () => command(),
-        change: document => onChange({ document })
+        change: document => onChange({ document }),
+        activeWatcherCount: () => watchers.filter(watcher => !watcher.disposed).length,
+        changeFile: file => watchers.filter(watcher =>
+            !watcher.disposed && path.resolve(watcher.pattern.base, watcher.pattern.pattern) === path.resolve(file)
+        ).forEach(watcher => watcher.change())
     };
 }
 
@@ -363,6 +380,80 @@ components:
     assert.deepEqual(calls, ['https://example.test/allowed.yaml?version=1']);
     assert.match(view.banner.textContent, /no autorizado/);
 });
+
+for (const { source, invalid } of [
+    { source: 'editor', invalid: false },
+    { source: 'disco', invalid: false },
+    { source: 'editor', invalid: true }
+]) {
+    test(`descarta una validación pendiente cuando cambia una referencia en ${source}${invalid ? ' a contenido inválido' : ''}`, async t => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oas-pending-ref-'));
+        const reference = path.join(directory, 'pet.yaml');
+        const initial = "type: object\nproperties:\n  oldName:\n    type: string\n  remote:\n    $ref: 'https://example.test/remote.yaml'\n";
+        const updated = invalid ? 'type: invalid\n' :
+            "type: object\nproperties:\n  newName:\n    type: string\n  remote:\n    $ref: 'https://example.test/remote.yaml'\n";
+        fs.writeFileSync(reference, initial);
+        const originalFetch = globalThis.fetch;
+        let releaseFetch;
+        let fetchStarted = false;
+        const responseReady = new Promise(resolve => { releaseFetch = resolve; });
+        globalThis.fetch = async () => {
+            fetchStarted = true;
+            await responseReady;
+            return new Response('type: string\n');
+        };
+        t.after(() => {
+            releaseFetch();
+            globalThis.fetch = originalFetch;
+            fs.rmSync(directory, { recursive: true, force: true });
+        });
+
+        const h = createHarness(t);
+        h.setWarningResponse(() => 'Permitir');
+        const root = document(path.join(directory, 'api.yaml'), `openapi: 3.1.0
+info:
+  title: API
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    Pet:
+      $ref: './pet.yaml'
+`);
+        const referenced = document(reference, initial);
+        if (source === 'editor') {
+            h.setOpenDocuments([referenced]);
+        }
+        h.setEditor(root);
+        h.open();
+        const view = startWebview(h.panels[0]);
+        await waitFor(() => fetchStarted);
+
+        if (source === 'editor') {
+            referenced.setText(updated);
+            h.change(referenced);
+        } else {
+            fs.writeFileSync(reference, updated);
+            h.changeFile(reference);
+        }
+        releaseFetch();
+        if (invalid) {
+            await waitFor(() => view.banner.style.display === 'block');
+            assert.equal(view.container.style.display, 'none');
+            assert.equal(view.specs.length, 0);
+        } else {
+            await waitFor(() => view.specs.length > 0);
+            assert.match(JSON.stringify(view.specs[0]), /newName/);
+            assert.doesNotMatch(JSON.stringify(view.specs[0]), /oldName/);
+            if (source === 'editor') {
+                root.setText(spec('Sin referencias'));
+                h.change(root);
+                await waitFor(() => view.specs.at(-1).info.title === 'Sin referencias');
+                assert.equal(h.activeWatcherCount(), 0);
+            }
+        }
+    });
+}
 
 test('limita el documento grande sin leerlo y se recupera al reducirlo', async t => {
     const h = createHarness(t);

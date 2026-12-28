@@ -41,6 +41,7 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
             workspaceRoots: [workspace],
             trusted: true,
             signal: new AbortController().signal,
+            onLocalReference: () => {},
             readOpenDocument: async () => undefined,
             approveReference: async () => false,
             remoteCache: new Map(),
@@ -111,10 +112,14 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
     test('blocks symbolic links outside the workspace and untrusted references', async () => {
         await fs.writeFile(path.join(directory, 'outside.yaml'), 'type: string\n');
         await fs.symlink(directory, path.join(workspace, 'outside-link'), 'junction');
-        const linked = await validate(source('3.1.0', './outside-link/outside.yaml'));
+        const tracked: string[] = [];
+        const linked = await validate(source('3.1.0', './outside-link/outside.yaml'), {
+            onLocalReference: file => tracked.push(file)
+        });
         assert.ok(linked.issues.some(problem => /fuera del espacio de trabajo/.test(problem.message)));
         assert.strictEqual(linked.spec, undefined);
         assert.ok(!linked.localFiles.has(await fs.realpath(path.join(directory, 'outside.yaml'))));
+        assert.ok(!tracked.includes(await fs.realpath(path.join(directory, 'outside.yaml'))));
 
         await fs.writeFile(path.join(workspace, 'pet.yaml'), 'type: string\n');
         const untrusted = await validate(source('3.0.3', './pet.yaml'), { trusted: false });
@@ -128,10 +133,19 @@ ${reference ? `components:\n  schemas:\n    Pet:\n      $ref: '${reference}'\n` 
         await fs.writeFile(path.join(target, 'pet.yaml'), 'type: string\n');
         await fs.symlink(target, alias, 'junction');
 
-        const result = await validate(source('3.1.0', './alias/pet.yaml'));
+        const canonical = await fs.realpath(path.join(target, 'pet.yaml'));
+        const tracked: string[] = [];
+        const result = await validate(source('3.1.0', './alias/pet.yaml'), {
+            onLocalReference: file => tracked.push(file),
+            readOpenDocument: async () => {
+                assert.ok(tracked.includes(path.join(alias, 'pet.yaml')));
+                assert.ok(tracked.includes(canonical));
+                return undefined;
+            }
+        });
         assert.deepStrictEqual(result.issues, []);
         assert.ok(result.localFiles.has(path.join(alias, 'pet.yaml')));
-        assert.ok(result.localFiles.has(await fs.realpath(path.join(target, 'pet.yaml'))));
+        assert.ok(result.localFiles.has(canonical));
     });
 
     test('uses the current unsaved contents of a referenced file', async () => {

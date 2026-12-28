@@ -23,8 +23,8 @@ export function activate(context: vscode.ExtensionContext) {
     let documentGeneration = 0;
     let validation: AbortController | undefined;
     let pendingValidation: NodeJS.Timeout | undefined;
-    let localFiles = new Set<string>();
-    let referenceWatchers: vscode.FileSystemWatcher[] = [];
+    const localFiles = new Set<string>();
+    const referenceWatchers = new Map<string, vscode.FileSystemWatcher>();
     const approvals = new Map<string, Promise<boolean>>();
     const remoteCache = new Map<string, { body: string; finalUrl: string }>();
     const diagnostics = vscode.languages.createDiagnosticCollection('oas-local-preview');
@@ -60,7 +60,7 @@ export function activate(context: vscode.ExtensionContext) {
 
     function clearWatchers() {
         referenceWatchers.forEach(watcher => watcher.dispose());
-        referenceWatchers = [];
+        referenceWatchers.clear();
         localFiles.clear();
     }
 
@@ -148,23 +148,34 @@ export function activate(context: vscode.ExtensionContext) {
         return approval;
     }
 
-    function watchReferences(files: Set<string>) {
-        clearWatchers();
-        localFiles = files;
-        for (const file of files) {
-            const watcher = vscode.workspace.createFileSystemWatcher(
-                new vscode.RelativePattern(path.dirname(file), path.basename(file))
-            );
-            const refresh = () => {
-                if (currentPanel && activeDoc && webviewReady) {
-                    scheduleValidation(currentPanel, activeDoc, false);
-                }
-            };
-            watcher.onDidChange(refresh);
-            watcher.onDidCreate(refresh);
-            watcher.onDidDelete(refresh);
-            referenceWatchers.push(watcher);
+    function watchReference(file: string) {
+        if (localFiles.has(file)) {
+            return;
         }
+        const watcher = vscode.workspace.createFileSystemWatcher(
+            new vscode.RelativePattern(path.dirname(file), path.basename(file))
+        );
+        localFiles.add(file);
+        const refresh = () => {
+            if (currentPanel && activeDoc && webviewReady) {
+                scheduleValidation(currentPanel, activeDoc, false);
+            }
+        };
+        watcher.onDidChange(refresh);
+        watcher.onDidCreate(refresh);
+        watcher.onDidDelete(refresh);
+        referenceWatchers.set(file, watcher);
+    }
+
+    function watchReferences(files: Set<string>) {
+        for (const [file, watcher] of referenceWatchers) {
+            if (!files.has(file)) {
+                watcher.dispose();
+                referenceWatchers.delete(file);
+                localFiles.delete(file);
+            }
+        }
+        files.forEach(watchReference);
     }
 
     function scheduleValidation(panel: vscode.WebviewPanel, document: vscode.TextDocument, immediate: boolean) {
@@ -209,6 +220,11 @@ export function activate(context: vscode.ExtensionContext) {
                         workspaceRoots: roots,
                         trusted: vscode.workspace.isTrusted,
                         signal: controller.signal,
+                        onLocalReference: reference => {
+                            if (isCurrent()) {
+                                watchReference(reference);
+                            }
+                        },
                         readOpenDocument: async (requested, canonical) => {
                             const openDocument = vscode.workspace.textDocuments.find(candidate =>
                                 candidate.uri.scheme === 'file' &&

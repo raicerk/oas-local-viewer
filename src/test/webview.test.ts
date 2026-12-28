@@ -528,6 +528,94 @@ paths:
         await frame.locator('#error-banner').waitFor({ state: 'hidden', timeout: 8000 });
     });
 
+    test('revalidates a local reference changed while remote approval is pending', async () => {
+        const port = process.env.OAS_TEST_DEBUG_PORT;
+        assert.ok(port);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oas-preview-pending-'));
+        const root = path.join(directory, 'api.yaml');
+        const reference = path.join(directory, 'pet.yaml');
+        const contents = (name: string) => `type: object
+properties:
+  ${name}:
+    type: string
+  remote:
+    $ref: 'https://example.test/remote.yaml'
+`;
+        await fs.writeFile(reference, contents('oldName'));
+        await fs.writeFile(root, `openapi: 3.1.0
+info:
+  title: Pending References API
+  version: 1.0.0
+paths:
+  /pet:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: './pet.yaml'
+`);
+        const referencedDocument = await vscode.workspace.openTextDocument(reference);
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = async input => {
+            assert.strictEqual(String(input), 'https://example.test/remote.yaml');
+            return new Response('type: string\n');
+        };
+        const windowApi = vscode.window;
+        const warningDescriptor = Object.getOwnPropertyDescriptor(windowApi, 'showWarningMessage');
+        assert.ok(warningDescriptor);
+        let approvalRequested = false;
+        let resolveApproval!: (choice: string | undefined) => void;
+        const approval = new Promise<string | undefined>(resolve => { resolveApproval = resolve; });
+        Object.defineProperty(windowApi, 'showWarningMessage', {
+            ...warningDescriptor,
+            value: (message: string) => {
+                assert.match(message, /https:\/\/example\.test\/remote\.yaml/);
+                approvalRequested = true;
+                return approval;
+            }
+        });
+        try {
+            textDocument = await vscode.workspace.openTextDocument(root);
+            await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.One);
+            await vscode.commands.executeCommand('oasPreview.open');
+            const deadline = Date.now() + 10000;
+            while (!approvalRequested && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            assert.ok(approvalRequested, 'Remote reference approval was not requested');
+
+            const edit = new vscode.WorkspaceEdit();
+            edit.replace(referencedDocument.uri, new vscode.Range(0, 0, referencedDocument.lineCount, 0), contents('newName'));
+            assert.strictEqual(await vscode.workspace.applyEdit(edit), true);
+            resolveApproval('Permitir');
+
+            const frame = await waitForSwagger();
+            await frame.locator('.opblock-get .opblock-summary').click();
+            const responses = frame.locator('.opblock-get .responses-wrapper');
+            await responses.getByText('Schema', { exact: true }).click();
+            await frame.waitForFunction(
+                () => document.querySelector('.opblock-get .responses-wrapper')?.textContent?.includes('newName'),
+                undefined, { timeout: 5000 }
+            );
+            assert.doesNotMatch(await responses.innerText(), /oldName/);
+        } finally {
+            resolveApproval(undefined);
+            try {
+                if (referencedDocument.isDirty) {
+                    await referencedDocument.save();
+                }
+                await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+            } finally {
+                Object.defineProperty(windowApi, 'showWarningMessage', warningDescriptor);
+                globalThis.fetch = originalFetch;
+            }
+        }
+    });
+
     test('sends bearer and API key credentials and clears them when switching documents', async () => {
         const port = process.env.OAS_TEST_DEBUG_PORT;
         assert.ok(port);
