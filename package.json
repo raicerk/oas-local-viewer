@@ -2,7 +2,7 @@
   "name": "oas-local-preview",
   "displayName": "OAS Local Preview",
   "description": "Vista previa local de OpenAPI (OAS) y Swagger UI para YAML y JSON, con actualización en vivo y validación.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "raicerk",
   "author": "Juan Mora",
   "license": "MIT",

@@ -1,5 +1,11 @@
 # Cambios
 
+## 0.3.1
+
+- fix: mejora la validación y recuperación de publicaciones
+- fix: se corrigen vista de referencias mientras carga la vista para evitar que quede colgada la vista de swagger
+- fix: edición de ruta real y actualización de vista corregidos
+
 ## 0.3.0
 
 - feat: ajustes para changelog automatico
